@@ -27,6 +27,8 @@ from PySide6.QtWidgets import (
 from app.core.context import AppContext
 from app.core.exceptions import AutoAnnotationsError
 from app.core.logging_config import get_memory_log_handler
+from app.modules.gemini_vision.gemini_api_client import GeminiApiClient
+from app.modules.gemini_vision.gemini_settings import DEFAULT_GEMINI_MODEL_ID, GeminiSettings
 from app.modules.gpt_vision.gpt_api_client import ConnectionTestResult, GptApiClient
 from app.modules.gpt_vision.gpt_settings import (
     DEFAULT_GPT_MODEL_ID,
@@ -55,6 +57,7 @@ class SettingsPage(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll = scroll
         content = QWidget()
         root = QVBoxLayout(content)
         root.setContentsMargins(20, 18, 20, 18)
@@ -170,7 +173,68 @@ class SettingsPage(QWidget):
         gpt_form.addRow("Connection Status", self.gpt_conn_status_lbl)
         gpt_form.addRow("Tracked API Usage", self.gpt_usage_summary_lbl)
         gpt_layout.addLayout(gpt_form)
+        self.gpt_card = gpt_card
         root.addWidget(gpt_card)
+
+        # Google Gemini Vision API Configuration Card
+        gemini_card = QFrame()
+        gemini_card.setObjectName("Card")
+        gemini_layout = QVBoxLayout(gemini_card)
+        gemini_layout.setContentsMargins(16, 14, 16, 14)
+        gemini_layout.setSpacing(10)
+
+        gemini_title = QLabel("Google Gemini Vision API Configuration")
+        gemini_title.setObjectName("SectionTitle")
+        gemini_layout.addWidget(gemini_title)
+
+        gem_form = QFormLayout()
+        gem_form.setSpacing(9)
+
+        gkey_row = QHBoxLayout()
+        self.gemini_api_key_edit = QLineEdit()
+        self.gemini_api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.gemini_api_key_edit.setPlaceholderText("Enter Google Gemini API key (or place gemini-api-key.txt in app root)")
+        self.gemini_show_key_btn = QPushButton("Show")
+        self.gemini_show_key_btn.setCheckable(True)
+        self.gemini_show_key_btn.toggled.connect(self._toggle_gemini_key_visibility)
+        self.gemini_save_key_btn = QPushButton("Save Gemini Key")
+        self.gemini_save_key_btn.setObjectName("PrimaryButton")
+        self.gemini_save_key_btn.clicked.connect(lambda: self.save_gemini_api_key(show_dialog=True))
+        self.gemini_remove_key_btn = QPushButton("Remove Gemini Key")
+        self.gemini_remove_key_btn.setObjectName("DangerButton")
+        self.gemini_remove_key_btn.clicked.connect(lambda: self.remove_gemini_credentials(show_dialog=True))
+        gkey_row.addWidget(self.gemini_api_key_edit, stretch=1)
+        gkey_row.addWidget(self.gemini_show_key_btn)
+        gkey_row.addWidget(self.gemini_save_key_btn)
+        gkey_row.addWidget(self.gemini_remove_key_btn)
+
+        self.gemini_key_status_lbl = QLabel("Key Store Status: Checking...")
+        self.gemini_key_status_lbl.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 12px;")
+
+        gmodel_row = QHBoxLayout()
+        self.gemini_model_id_edit = QLineEdit()
+        self.gemini_model_id_edit.setPlaceholderText(DEFAULT_GEMINI_MODEL_ID)
+        self.gemini_save_model_btn = QPushButton("Save Model ID")
+        self.gemini_save_model_btn.setObjectName("SuccessButton")
+        self.gemini_save_model_btn.clicked.connect(lambda: self.save_gemini_model_settings(show_dialog=True))
+        self.gemini_test_conn_btn = QPushButton("Test Gemini API")
+        self.gemini_test_conn_btn.setObjectName("PrimaryButton")
+        self.gemini_test_conn_btn.clicked.connect(self.test_gemini_connection)
+        gmodel_row.addWidget(self.gemini_model_id_edit, stretch=1)
+        gmodel_row.addWidget(self.gemini_save_model_btn)
+        gmodel_row.addWidget(self.gemini_test_conn_btn)
+
+        self.gemini_active_model_lbl = QLabel(f"Selected Gemini Model: {DEFAULT_GEMINI_MODEL_ID}")
+        self.gemini_conn_status_lbl = QLabel("Connection Status: Untested")
+
+        gem_form.addRow("Gemini API Key", gkey_row)
+        gem_form.addRow("Credential Store", self.gemini_key_status_lbl)
+        gem_form.addRow("Gemini Model ID", gmodel_row)
+        gem_form.addRow("Active Model", self.gemini_active_model_lbl)
+        gem_form.addRow("Connection Status", self.gemini_conn_status_lbl)
+        gemini_layout.addLayout(gem_form)
+        self.gemini_card = gemini_card
+        root.addWidget(gemini_card)
 
         # Backup & Recovery Card
         bk_card = QFrame()
@@ -228,7 +292,107 @@ class SettingsPage(QWidget):
         self.thumb_px_spin.setValue(cfg.thumbnail_max_px)
         self.unload_chk.setChecked(cfg.unload_model_after_job)
         self._refresh_gpt_section()
+        self._refresh_gemini_section()
         self._refresh_logs()
+
+    def focus_section(self, section: str) -> None:
+        if section == "providers":
+            self._scroll.ensureWidgetVisible(self.gpt_card, 0, 20)
+        else:
+            self._scroll.verticalScrollBar().setValue(0)
+
+    def _toggle_gemini_key_visibility(self, checked: bool) -> None:
+        self.gemini_api_key_edit.setEchoMode(QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password)
+        self.gemini_show_key_btn.setText("Hide" if checked else "Show")
+
+    def _refresh_gemini_section(self) -> None:
+        gem_cfg = self.ctx.gemini_settings_manager.load()
+        self.gemini_model_id_edit.setText(gem_cfg.model_id)
+        self.gemini_active_model_lbl.setText(f"Selected Gemini Model: {gem_cfg.model_id}")
+
+        stored_key = self.ctx.gemini_settings_manager.get_api_key()
+        self.gemini_key_status_lbl.setText(self.ctx.gemini_settings_manager.key_source_summary())
+        if stored_key:
+            self.gemini_key_status_lbl.setStyleSheet(f"color: {COLORS['emerald']}; font-weight: 600;")
+        else:
+            self.gemini_key_status_lbl.setStyleSheet(f"color: {COLORS['accent']};")
+
+        st = gem_cfg.last_connection_status
+        msg = gem_cfg.last_connection_message
+        if not stored_key and st != "connected":
+            st = "no_key"
+        color = {"connected": COLORS["emerald"], "error": COLORS["rose"], "no_key": COLORS["accent"]}.get(
+            st, COLORS["text_secondary"]
+        )
+        status_text = f"Status: {st.upper()}"
+        if msg:
+            status_text += f" — {sanitize_secrets(msg)}"
+        self.gemini_conn_status_lbl.setText(status_text)
+        self.gemini_conn_status_lbl.setStyleSheet(f"color: {color}; font-weight: 600;")
+
+    def save_gemini_api_key(self, show_dialog: bool = False) -> bool:
+        raw_key = self.gemini_api_key_edit.text().strip()
+        try:
+            self.ctx.gemini_settings_manager.save_api_key(raw_key)
+            self.gemini_api_key_edit.clear()
+            self.ctx.gemini_settings_manager.update_connection_status("untested", "Gemini key saved; test connection to verify.")
+            self._refresh_gemini_section()
+            self.ctx.signals.settings_updated.emit()
+            if show_dialog:
+                QMessageBox.information(self, "Gemini Key Saved", "Google Gemini API key saved securely.")
+            return True
+        except AutoAnnotationsError as exc:
+            if show_dialog:
+                QMessageBox.warning(self, "Invalid Gemini Key", sanitize_secrets(str(exc), (raw_key,)))
+            return False
+
+    def save_gemini_model_settings(self, show_dialog: bool = False) -> GeminiSettings:
+        current = self.ctx.gemini_settings_manager.load()
+        current.model_id = self.gemini_model_id_edit.text().strip() or DEFAULT_GEMINI_MODEL_ID
+        saved = self.ctx.gemini_settings_manager.save(current)
+        self.ctx.model_registry.register_gemini_vision_provider(model_id=saved.model_id)
+        self._refresh_gemini_section()
+        self.ctx.signals.models_updated.emit()
+        self.ctx.signals.settings_updated.emit()
+        if show_dialog:
+            QMessageBox.information(self, "Gemini Model Saved", f"Configured Gemini Vision model: {saved.model_id}")
+        return saved
+
+    def remove_gemini_credentials(self, show_dialog: bool = False) -> None:
+        self.ctx.gemini_settings_manager.remove_api_key()
+        self.gemini_api_key_edit.clear()
+        self._refresh_gemini_section()
+        self.ctx.signals.settings_updated.emit()
+        if show_dialog:
+            QMessageBox.information(self, "Gemini Key Removed", "Stored Gemini credentials removed.")
+
+    def test_gemini_connection(self) -> None:
+        self.save_gemini_model_settings(show_dialog=False)
+        cfg = self.ctx.gemini_settings_manager.load()
+        api_key = self.ctx.gemini_settings_manager.get_api_key()
+        self.gemini_test_conn_btn.setEnabled(False)
+        self.gemini_conn_status_lbl.setText(f"Testing Google Gemini API ({cfg.model_id})...")
+        self.gemini_conn_status_lbl.setStyleSheet(f"color: {COLORS['cyan']};")
+
+        def _check() -> ConnectionTestResult:
+            return GeminiApiClient().test_connection(api_key=api_key, model_id=cfg.model_id)
+
+        worker = FunctionWorker(_check)
+        worker.signals.result.connect(self._on_gemini_test_result)
+        worker.signals.error.connect(self._on_gemini_test_error)
+        worker.signals.finished.connect(lambda: self.gemini_test_conn_btn.setEnabled(True))
+        self.ctx.thread_pool.start(worker)
+
+    def _on_gemini_test_result(self, result: ConnectionTestResult) -> None:
+        self.ctx.gemini_settings_manager.update_connection_status(result.status, result.message)
+        self._refresh_gemini_section()
+        self.ctx.signals.settings_updated.emit()
+
+    def _on_gemini_test_error(self, err: str) -> None:
+        safe = sanitize_secrets(err.splitlines()[0] if err else "Gemini check failed")
+        self.ctx.gemini_settings_manager.update_connection_status("error", safe)
+        self._refresh_gemini_section()
+        self.ctx.signals.settings_updated.emit()
 
     def _toggle_api_key_visibility(self, checked: bool) -> None:
         self.gpt_api_key_edit.setEchoMode(QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password)

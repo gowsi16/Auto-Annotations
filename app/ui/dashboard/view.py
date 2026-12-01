@@ -51,38 +51,60 @@ class DashboardPage(QWidget):
         root.setSpacing(16)
 
         header = PageHeader(
-            "Workspace Dashboard",
-            "Overview of projects, datasets, human review queues, AI models, and system memory.",
+            "Home — AI Annotation Workspace",
+            "Create a project, upload Reference & Target datasets, run Auto Annotation, and review/export verified labels.",
         )
-        new_proj_btn = QPushButton("+ New Project")
-        new_proj_btn.setObjectName("PrimaryButton")
-        new_proj_btn.clicked.connect(lambda: self.navigate_cb("projects"))
-        import_btn = QPushButton("Import Dataset")
-        import_btn.clicked.connect(lambda: self.navigate_cb("datasets"))
-        ref_btn = QPushButton("Manual Reference")
-        ref_btn.clicked.connect(lambda: self.navigate_cb("reference"))
-        studio_btn = QPushButton("Open Studio")
-        studio_btn.clicked.connect(lambda: self.navigate_cb("studio"))
-        header.actions_layout.addWidget(new_proj_btn)
-        header.actions_layout.addWidget(import_btn)
-        header.actions_layout.addWidget(ref_btn)
-        header.actions_layout.addWidget(studio_btn)
         root.addWidget(header)
 
-        # KPI Grid (5 required metrics)
+        # Prominent 4 Quick Actions
+        actions_row = QHBoxLayout()
+        actions_row.setSpacing(12)
+        self.btn_quick_new_project = QPushButton("＋ New Project")
+        self.btn_quick_new_project.setObjectName("PrimaryButton")
+        self.btn_quick_new_project.clicked.connect(lambda: self.navigate_cb("projects"))
+
+        self.btn_quick_upload = QPushButton("↑ Upload Dataset (Reference & Target)")
+        self.btn_quick_upload.setObjectName("QuickActionButton")
+        self.btn_quick_upload.clicked.connect(lambda: self.navigate_cb("upload_dataset"))
+
+        self.btn_quick_auto_annotate = QPushButton("★ Auto Annotate")
+        self.btn_quick_auto_annotate.setObjectName("QuickActionButton")
+        self.btn_quick_auto_annotate.clicked.connect(lambda: self.navigate_cb("auto_annotate"))
+
+        self.btn_quick_train = QPushButton("↗ Train Model")
+        self.btn_quick_train.setObjectName("QuickActionButton")
+        self.btn_quick_train.clicked.connect(lambda: self.navigate_cb("training"))
+
+        for btn in (
+            self.btn_quick_new_project,
+            self.btn_quick_upload,
+            self.btn_quick_auto_annotate,
+            self.btn_quick_train,
+        ):
+            btn.setMinimumHeight(42)
+            actions_row.addWidget(btn, stretch=1)
+        root.addLayout(actions_row)
+
+        # KPI Grid (All v2.0 metrics + backwards-compatible card_images)
         kpi_grid = QGridLayout()
         kpi_grid.setSpacing(12)
-        self.card_projects = MetricCard("Total Projects", "0", "Configured annotation projects", COLORS["accent"])
-        self.card_images = MetricCard("Total Images", "0", "Indexed across datasets", COLORS["cyan"])
+        self.card_projects = MetricCard("Total Projects", "0", "Configured projects", COLORS["accent"])
+        self.card_ref_images = MetricCard("Reference Images", "0", "Annotated Ground-Truth guides", COLORS["emerald"])
+        self.card_target_images = MetricCard("Target Images", "0", "Unannotated target queue", COLORS["cyan"])
+        self.card_images = MetricCard("Total Images", "0", "Indexed across datasets", COLORS["text_primary"])
         self.card_annotated = MetricCard("Annotated Images", "0", "With active annotations", COLORS["emerald"])
         self.card_pending = MetricCard("Pending Reviews", "0", "AI predictions awaiting review", COLORS["violet"])
-        self.card_models = MetricCard("Registered Models", "0", "Detection / Seg / SAM", COLORS["cyan"])
+        self.card_models = MetricCard("Registered Models", "0", "YOLO / SAM / Vision APIs", COLORS["cyan"])
+        self.card_active_jobs = MetricCard("Active Jobs", "0", "Queued / Running / Paused", COLORS["accent"])
 
         kpi_grid.addWidget(self.card_projects, 0, 0)
-        kpi_grid.addWidget(self.card_images, 0, 1)
-        kpi_grid.addWidget(self.card_annotated, 0, 2)
-        kpi_grid.addWidget(self.card_pending, 0, 3)
-        kpi_grid.addWidget(self.card_models, 0, 4)
+        kpi_grid.addWidget(self.card_ref_images, 0, 1)
+        kpi_grid.addWidget(self.card_target_images, 0, 2)
+        kpi_grid.addWidget(self.card_images, 0, 3)
+        kpi_grid.addWidget(self.card_annotated, 1, 0)
+        kpi_grid.addWidget(self.card_pending, 1, 1)
+        kpi_grid.addWidget(self.card_models, 1, 2)
+        kpi_grid.addWidget(self.card_active_jobs, 1, 3)
         root.addLayout(kpi_grid)
 
         # Hardware Banner
@@ -130,6 +152,7 @@ class DashboardPage(QWidget):
         self.jobs_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.jobs_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.jobs_table.verticalHeader().setVisible(False)
+        self.jobs_table.cellDoubleClicked.connect(lambda _r, _c: self.navigate_cb("auto_annotate"))
         jobs_layout.addWidget(jobs_title)
         jobs_layout.addWidget(self.jobs_table)
 
@@ -139,10 +162,13 @@ class DashboardPage(QWidget):
 
     def refresh(self) -> None:
         self.card_projects.set_value(str(self.project_repo.count()))
+        self.card_ref_images.set_value(str(self.image_repo.count_reference_images()))
+        self.card_target_images.set_value(str(self.image_repo.count_target_images()))
         self.card_images.set_value(str(self.image_repo.count_all()))
         self.card_annotated.set_value(str(self.image_repo.count_annotated()))
         self.card_pending.set_value(str(self.image_repo.count_pending_review()))
         self.card_models.set_value(str(self.model_repo.count()))
+        self.card_active_jobs.set_value(str(self.job_repo.count_active()))
 
         hw = self.ctx.hardware_manager.probe(check_accelerators=False)
         free_gb = self.ctx.hardware_manager.free_disk_gb(self.ctx.config.storage_root)
@@ -178,4 +204,4 @@ class DashboardPage(QWidget):
             pid = item.data(Qt.ItemDataRole.UserRole)
             if pid:
                 self.ctx.set_active_project(str(pid))
-                self.navigate_cb("datasets")
+                self.navigate_cb("upload_dataset")

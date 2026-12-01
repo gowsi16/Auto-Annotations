@@ -137,6 +137,7 @@ class AnnotationEngine:
         model_id: str,
         pipeline_id: str | None = None,
         refinement_model_id: str | None = None,
+        reference_dataset_id: str | None = None,
         task_type: str = TaskType.DETECTION.value,
         config_snapshot: dict[str, Any] | None = None,
     ) -> AnnotationJob:
@@ -185,6 +186,7 @@ class AnnotationEngine:
         job = AnnotationJob(
             project_id=project_id,
             dataset_id=dataset_id,
+            reference_dataset_id=reference_dataset_id,
             pipeline_id=pipeline_id,
             model_id=model_id,
             status=JobStatus.QUEUED.value,
@@ -239,7 +241,8 @@ class AnnotationEngine:
             if project_classes and "class_names" not in gpt_runtime_cfg:
                 gpt_runtime_cfg["class_names"] = project_classes
             adapter = self.inference_engine.load_model(job.model_id, runtime_config=gpt_runtime_cfg or None)
-            is_gpt = adapter.adapter_type == AdapterType.GPT_VISION
+            is_gemini = adapter.adapter_type == AdapterType.GEMINI_VISION
+            is_vision_api = adapter.adapter_type in {AdapterType.GPT_VISION, AdapterType.GEMINI_VISION}
 
             if task_type == TaskType.SEGMENTATION and refinement_model_id:
                 sam_rec = self.inference_engine.registry.get_model(refinement_model_id)
@@ -253,15 +256,19 @@ class AnnotationEngine:
                 adapter.validate_compatibility(task_type)
                 pass1_task = task_type
 
-            if is_gpt:
+            if is_vision_api:
                 if not project_classes:
                     raise ValidationError(
-                        "Project has no classes defined. Add classes before running GPT Vision detection."
+                        "Project has no classes defined. Add classes before running Vision API detection."
                     )
                 auto_register_classes = False
-                gpt_cfg = self.gpt_settings_manager.load()
-                max_gpt_batch = int(gpt_runtime_cfg.get("max_images_per_batch", gpt_cfg.max_images_per_batch))
-                batch_size = max(1, min(batch_size, max_gpt_batch))
+                if is_gemini and self.inference_engine.gemini_settings_manager is not None:
+                    gem_cfg = self.inference_engine.gemini_settings_manager.load()
+                    max_v_batch = int(gpt_runtime_cfg.get("max_images_per_batch", gem_cfg.max_images_per_batch))
+                else:
+                    gpt_cfg = self.gpt_settings_manager.load()
+                    max_v_batch = int(gpt_runtime_cfg.get("max_images_per_batch", gpt_cfg.max_images_per_batch))
+                batch_size = max(1, min(batch_size, max_v_batch))
                 if "confidence_thresholds" not in cfg and "conf" not in cfg:
                     pp_cfg.default_confidence = 0.0
         except AutoAnnotationsError as exc:
@@ -290,9 +297,15 @@ class AnnotationEngine:
             # ── Pass 1: Primary Detection / Segmentation Inference ───────────────
             pending_items = self.job_repo.list_pending_items(job_id)
 
-            if is_gpt:
-                # Commit after each GPT image so mid-batch cancellation/resumption never loses paid API responses
-                eff_model_name = str(gpt_runtime_cfg.get("model_id") or self.gpt_settings_manager.load().model_id or DEFAULT_GPT_MODEL_ID)
+            if is_vision_api:
+                # Commit after each Vision API image so mid-batch cancellation/resumption never loses paid API responses
+                prov_name = "gemini" if is_gemini else "openai"
+                default_v_model = (
+                    (self.inference_engine.gemini_settings_manager.load().model_id if self.inference_engine.gemini_settings_manager else "gemini-3.8-flash")
+                    if is_gemini
+                    else (self.gpt_settings_manager.load().model_id or DEFAULT_GPT_MODEL_ID)
+                )
+                eff_model_name = str(gpt_runtime_cfg.get("model_id") or default_v_model)
                 total_pending = len(pending_items)
                 for chunk_start in range(0, total_pending, batch_size):
                     chunk = pending_items[chunk_start : chunk_start + batch_size]
@@ -321,7 +334,7 @@ class AnnotationEngine:
                                     ApiUsageRecord(
                                         job_id=job.id,
                                         model_id=job.model_id,
-                                        provider="openai",
+                                        provider=prov_name,
                                         model_name=eff_model_name,
                                         image_id=im.id,
                                         input_tokens=usage.input_tokens,
@@ -339,7 +352,7 @@ class AnnotationEngine:
                                 ApiUsageRecord(
                                     job_id=job.id,
                                     model_id=job.model_id,
-                                    provider="openai",
+                                    provider=prov_name,
                                     model_name=eff_model_name,
                                     image_id=im.id,
                                     input_tokens=usage.input_tokens if usage else 0,
@@ -365,7 +378,7 @@ class AnnotationEngine:
                             progress_cb(
                                 job.processed_images,
                                 job.total_images,
-                                f"GPT Vision: {job.processed_images}/{job.total_images} images",
+                                f"{prov_name.upper()} Vision: {job.processed_images}/{job.total_images} images",
                             )
             else:
                 for start in range(0, len(pending_items), batch_size):

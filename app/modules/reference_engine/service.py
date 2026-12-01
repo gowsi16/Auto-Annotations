@@ -14,6 +14,7 @@ import numpy as np
 
 from app.core.annotation_types import (
     AnnotationSource,
+    DatasetRole,
     ImageStatus,
     ProviderType,
     ReviewStatus,
@@ -293,6 +294,7 @@ class ReferenceAnnotationEngine:
                 name=(dataset_name or f"ReferenceSet_v{ver}").strip(),
                 source_path=str(source_paths[0].resolve()),
                 source_type="reference_annotated",
+                role=DatasetRole.REFERENCE.value,
                 version=ver,
             )
             managed = self.project_manager.app_config.datasets_dir / project_id / ds.id

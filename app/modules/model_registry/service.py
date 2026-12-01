@@ -11,6 +11,7 @@ from app.core.logging_config import get_logger
 from app.database.connection import DatabaseManager
 from app.database.models import ModelRecord
 from app.database.repositories import ModelRepository
+from app.modules.gemini_vision.gemini_settings import DEFAULT_GEMINI_MODEL_ID
 from app.modules.gpt_vision.gpt_settings import DEFAULT_GPT_MODEL_ID
 from app.modules.model_adapters.base import AdapterType
 from app.modules.model_adapters.factory import ModelAdapterFactory, inspect_weights_file
@@ -40,20 +41,24 @@ class ModelRegistry:
             raise ModelError("Model name is required.")
 
         merged_cfg = dict(config or {})
-        is_gpt_api = adapter_type == AdapterType.GPT_VISION.value or str(weights_path).startswith("api://")
-        if is_gpt_api:
-            eff_adapter = AdapterType.GPT_VISION.value
+        is_api = adapter_type in {AdapterType.GPT_VISION.value, AdapterType.GEMINI_VISION.value} or str(weights_path).startswith("api://")
+        if is_api:
+            eff_adapter = adapter_type or (
+                AdapterType.GEMINI_VISION.value if "gemini" in str(weights_path).lower() else AdapterType.GPT_VISION.value
+            )
             eff_task = task_type or TaskType.DETECTION.value
-            gpt_model_id = str(merged_cfg.get("model_id") or DEFAULT_GPT_MODEL_ID).strip()
-            merged_cfg.setdefault("model_id", gpt_model_id)
-            weights_str = str(weights_path) if str(weights_path).startswith("api://") else f"api://openai/{gpt_model_id}"
+            default_mid = DEFAULT_GEMINI_MODEL_ID if eff_adapter == AdapterType.GEMINI_VISION.value else DEFAULT_GPT_MODEL_ID
+            api_model_id = str(merged_cfg.get("model_id") or default_mid).strip()
+            merged_cfg.setdefault("model_id", api_model_id)
+            prefix = "gemini" if eff_adapter == AdapterType.GEMINI_VISION.value else "openai"
+            weights_str = str(weights_path) if str(weights_path).startswith("api://") else f"api://{prefix}/{api_model_id}"
             caps = {
                 "supported_tasks": [TaskType.DETECTION.value],
                 "class_names": merged_cfg.get("class_names", {}),
                 "supports_prompts": True,
                 "supports_batch": True,
                 "input_size": None,
-                "framework": "openai-responses",
+                "framework": "google-genai" if eff_adapter == AdapterType.GEMINI_VISION.value else "openai-responses",
                 "device": "api",
             }
             record = ModelRecord(
@@ -134,6 +139,33 @@ class ModelRegistry:
             probe_capabilities=False,
         )
 
+    def register_gemini_vision_provider(
+        self,
+        name: str = "Gemini Vision (Google)",
+        model_id: str = DEFAULT_GEMINI_MODEL_ID,
+        config: dict[str, Any] | None = None,
+        notes: str = "Google Gemini API vision object detection provider",
+    ) -> ModelRecord:
+        """Ensure a Google Gemini Vision provider entry exists in the model registry."""
+        for existing in self.repo.list_all():
+            if existing.adapter_type == AdapterType.GEMINI_VISION.value:
+                if model_id and existing.config.get("model_id") != model_id:
+                    existing.config["model_id"] = model_id
+                    existing.weights_path = f"api://gemini/{model_id}"
+                    self.repo.update(existing)
+                return existing
+        merged = dict(config or {})
+        merged.setdefault("model_id", model_id)
+        return self.register_model(
+            name=name,
+            weights_path=f"api://gemini/{model_id}",
+            adapter_type=AdapterType.GEMINI_VISION.value,
+            task_type=TaskType.DETECTION.value,
+            config=merged,
+            notes=notes,
+            probe_capabilities=False,
+        )
+
     def discover_local_models(self, models_dir: Path) -> list[ModelRecord]:
         """Non-destructively register existing local model weights found in `models_dir`."""
         if not models_dir.exists() or not models_dir.is_dir():
@@ -165,7 +197,7 @@ class ModelRegistry:
     def list_models(self, task_type: str | None = None) -> list[ModelRecord]:
         models = self.repo.list_all()
         for m in models:
-            if m.adapter_type == AdapterType.GPT_VISION.value or str(m.weights_path).startswith("api://"):
+            if m.adapter_type in {AdapterType.GPT_VISION.value, AdapterType.GEMINI_VISION.value} or str(m.weights_path).startswith("api://"):
                 exists = True
             else:
                 exists = Path(m.weights_path).exists()

@@ -359,6 +359,8 @@ class ModelsPage(QWidget):
             self.models_table.setItem(r, 2, QTableWidgetItem(m.task_type))
             if m.adapter_type == AdapterType.GPT_VISION.value:
                 st_txt = "API Key Ready" if self.ctx.gpt_settings_manager.has_api_key() else "API Key Required"
+            elif m.adapter_type == AdapterType.GEMINI_VISION.value:
+                st_txt = "API Key Ready" if self.ctx.gemini_settings_manager.has_api_key() else "API Key Required"
             else:
                 st_txt = "Available" if m.is_available else "Missing File"
             self.models_table.setItem(r, 3, QTableWidgetItem(st_txt))

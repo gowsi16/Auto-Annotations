@@ -163,8 +163,16 @@ class ExportsPage(QWidget):
         if not pid:
             return
 
-        for ds in self.ctx.dataset_manager.list_datasets(pid):
-            self.dataset_combo.addItem(f"{ds.name} (v{ds.version} • {ds.image_count} imgs)", ds.id)
+        datasets = self.ctx.dataset_manager.list_datasets(pid)
+        preferred_ds = self.ctx.active_target_dataset_id or self.ctx.active_dataset_id
+        sel_idx = 0
+        for i, ds in enumerate(datasets):
+            role_tag = getattr(ds, "role", "target").upper()
+            self.dataset_combo.addItem(f"[{role_tag}] {ds.name} (v{ds.version} • {ds.image_count} imgs)", ds.id)
+            if ds.id == preferred_ds:
+                sel_idx = i
+        if datasets:
+            self.dataset_combo.setCurrentIndex(sel_idx)
 
         exports = self.ctx.export_engine.list_exports(pid)
         self.history_table.setRowCount(len(exports))

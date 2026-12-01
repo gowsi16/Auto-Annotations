@@ -176,6 +176,23 @@ class ProjectsPage(QWidget):
         self.proj_desc_edit = QLineEdit()
         self.proj_task_combo = QComboBox()
         self.proj_task_combo.addItems([t.value for t in TaskType])
+        form.addRow("Project Name", self.proj_name_edit)
+        form.addRow("Description", self.proj_desc_edit)
+        form.addRow("Task Type", self.proj_task_combo)
+        right_layout.addLayout(form)
+
+        # Collapsible Advanced Project Settings
+        self.adv_toggle_btn = QPushButton("Advanced Project Settings ▸")
+        self.adv_toggle_btn.setCheckable(True)
+        self.adv_toggle_btn.setChecked(False)
+        self.adv_toggle_btn.clicked.connect(self._toggle_advanced_settings)
+        right_layout.addWidget(self.adv_toggle_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+
+        self.adv_panel = QFrame()
+        self.adv_panel.setVisible(False)
+        adv_form = QFormLayout(self.adv_panel)
+        adv_form.setContentsMargins(0, 4, 0, 4)
+        adv_form.setSpacing(8)
         self.proj_dataset_edit = QLineEdit()
 
         thresh_row = QHBoxLayout()
@@ -202,14 +219,11 @@ class ProjectsPage(QWidget):
         self.auto_save_chk = QCheckBox("Auto-save human review changes")
         self.show_conf_chk = QCheckBox("Display confidence scores in Annotation Studio")
 
-        form.addRow("Name", self.proj_name_edit)
-        form.addRow("Description", self.proj_desc_edit)
-        form.addRow("Task Type", self.proj_task_combo)
-        form.addRow("Dataset Root", self.proj_dataset_edit)
-        form.addRow("Thresholds", thresh_row)
-        form.addRow("Review Options", self.auto_save_chk)
-        form.addRow("", self.show_conf_chk)
-        right_layout.addLayout(form)
+        adv_form.addRow("Dataset Root", self.proj_dataset_edit)
+        adv_form.addRow("Thresholds", thresh_row)
+        adv_form.addRow("Review Config", self.auto_save_chk)
+        adv_form.addRow("", self.show_conf_chk)
+        right_layout.addWidget(self.adv_panel)
 
         save_proj_btn = QPushButton("Save Project Configuration")
         save_proj_btn.setObjectName("PrimaryButton")
@@ -241,6 +255,11 @@ class ProjectsPage(QWidget):
         splitter.addWidget(right_card)
         splitter.setSizes([280, 720])
         root.addWidget(splitter, stretch=1)
+
+    def _toggle_advanced_settings(self) -> None:
+        expanded = self.adv_toggle_btn.isChecked()
+        self.adv_panel.setVisible(expanded)
+        self.adv_toggle_btn.setText("Advanced Project Settings ▾" if expanded else "Advanced Project Settings ▸")
 
     def refresh(self) -> None:
         projects = self.ctx.project_manager.list_projects()

@@ -36,6 +36,7 @@ from app.ui.annotation_editor.commands import (
     StateChangeAnnotationCommand,
 )
 from app.ui.theme import COLORS
+from app.ui.widgets.auto_annotate_dialog import launch_auto_annotate_unannotated
 
 
 QUEUE_FILTERS: tuple[tuple[str, str], ...] = (
@@ -130,10 +131,16 @@ class AnnotationStudioPage(QWidget):
         self.opacity_slider.setValue(28)
         self.opacity_slider.setFixedWidth(85)
 
+        self.btn_auto_annotate_toolbar = QPushButton("Auto Annotate")
+        self.btn_auto_annotate_toolbar.setObjectName("PrimaryButton")
+        self.btn_auto_annotate_toolbar.clicked.connect(self._auto_annotate_unannotated)
+
         tb.addWidget(self.btn_mode_select)
         tb.addWidget(self.btn_mode_bbox)
         tb.addWidget(self.btn_mode_poly)
         tb.addWidget(self.btn_mode_sam)
+        tb.addSpacing(8)
+        tb.addWidget(self.btn_auto_annotate_toolbar)
         tb.addSpacing(8)
         tb.addWidget(self.btn_undo)
         tb.addWidget(self.btn_redo)
@@ -149,7 +156,7 @@ class AnnotationStudioPage(QWidget):
         tb.addWidget(self.chk_rejected)
         tb.addStretch(1)
         root.addWidget(toolbar)
-        for button in (self.btn_mode_select, self.btn_mode_bbox, self.btn_mode_poly, self.btn_mode_sam):
+        for button in (self.btn_mode_select, self.btn_mode_bbox, self.btn_mode_poly, self.btn_mode_sam, self.btn_auto_annotate_toolbar):
             button.setMinimumWidth(button.sizeHint().width())
 
         # 3-Pane Splitter: Queue | Canvas | Inspector & Review Actions
@@ -181,12 +188,17 @@ class AnnotationStudioPage(QWidget):
         nav_row.addWidget(self.btn_prev_img)
         nav_row.addWidget(self.btn_next_img)
 
+        self.btn_auto_annotate_queue = QPushButton("Auto Annotate Unannotated...")
+        self.btn_auto_annotate_queue.setObjectName("PrimaryButton")
+        self.btn_auto_annotate_queue.clicked.connect(self._auto_annotate_unannotated)
+
         left_layout.addWidget(QLabel("Dataset:"))
         left_layout.addWidget(self.dataset_combo)
         left_layout.addWidget(QLabel("Status Filter:"))
         left_layout.addWidget(self.filter_combo)
         left_layout.addWidget(self.queue_list, stretch=1)
         left_layout.addLayout(nav_row)
+        left_layout.addWidget(self.btn_auto_annotate_queue)
 
         # Center Pane: Canvas + Coordinate Strip
         center_card = QFrame()
@@ -303,6 +315,18 @@ class AnnotationStudioPage(QWidget):
         self.btn_mode_sam.setChecked(mode == CanvasMode.SAM_POINT)
         self.canvas.set_mode(mode)
 
+    def _auto_annotate_unannotated(self) -> None:
+        cur_im = self.ctx.dataset_manager.image_repo.get(self._current_image_id) if self._current_image_id else None
+        ds_id = self.dataset_combo.currentData()
+        launch_auto_annotate_unannotated(
+            parent=self,
+            ctx=self.ctx,
+            project_id=self.ctx.active_project_id,
+            dataset_id=str(ds_id) if ds_id else self.ctx.active_dataset_id,
+            current_image=cur_im,
+            on_complete_cb=lambda _res: self._load_review_queue(),
+        )
+
     def _on_visual_toggle(self) -> None:
         self.canvas.show_labels = self.chk_labels.isChecked()
         self.canvas.show_confidence = self.chk_conf.isChecked()
@@ -322,9 +346,11 @@ class AnnotationStudioPage(QWidget):
 
             datasets = self.ctx.dataset_manager.list_datasets(pid)
             sel_idx = 0
+            preferred_ds = self.ctx.active_dataset_id or self.ctx.active_target_dataset_id
             for i, ds in enumerate(datasets):
-                self.dataset_combo.addItem(f"{ds.name} (v{ds.version})", ds.id)
-                if ds.id == self.ctx.active_dataset_id:
+                role_tag = getattr(ds, "role", "target").upper()
+                self.dataset_combo.addItem(f"[{role_tag}] {ds.name} (v{ds.version})", ds.id)
+                if ds.id == preferred_ds:
                     sel_idx = i
             if datasets:
                 self.dataset_combo.setCurrentIndex(sel_idx)
@@ -393,7 +419,8 @@ class AnnotationStudioPage(QWidget):
             return
         loaded = self.canvas.set_image(Path(im.file_path) if not im.is_corrupt else None)
         if loaded:
-            self.image_info_lbl.setText(f"{im.file_name} ({im.width}x{im.height}) • Status: {im.annotation_status}")
+            role_note = "REFERENCE GT" if im.is_verified_ground_truth or im.is_reference else "TARGET"
+            self.image_info_lbl.setText(f"[{role_note}] {im.file_name} ({im.width}x{im.height}) • Status: {im.annotation_status}")
         else:
             self.image_info_lbl.setText(f"{im.file_name} — Unable to display ({im.error_message or 'missing file'})")
 
@@ -435,7 +462,19 @@ class AnnotationStudioPage(QWidget):
                 conf_str = ""
             geom = "poly" if ann.polygon else "box"
             prov = f"/{ann.provider_type}" if ann.provider_type and ann.provider_type != "manual" else ""
-            item = QListWidgetItem(f"[{ann.review_status.upper()}{prov}] {ann.class_name}{conf_str} ({geom})")
+            if ann.is_ground_truth or ann.review_status == ReviewStatus.VERIFIED_GROUND_TRUTH.value:
+                badge = "REF GT"
+            elif ann.review_status == ReviewStatus.CORRECTED.value:
+                badge = "HUMAN-CORRECTED"
+            elif ann.review_status == ReviewStatus.APPROVED.value:
+                badge = "VERIFIED"
+            elif ann.review_status == ReviewStatus.REJECTED.value:
+                badge = "REJECTED"
+            elif ann.source == "ai" or ann.review_status == ReviewStatus.PENDING_REVIEW.value:
+                badge = "AI PREDICTION"
+            else:
+                badge = ann.review_status.upper()
+            item = QListWidgetItem(f"[{badge}{prov}] {ann.class_name}{conf_str} ({geom})")
             desc = str(meta.get("description") or "").strip()
             reason = str(meta.get("uncertainty_reason") or "").strip()
             tip_parts = [f"Source: {ann.model_source} ({ann.provider_type})"]

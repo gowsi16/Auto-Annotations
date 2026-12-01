@@ -132,10 +132,14 @@ class GptReferencePredictor:
         settings_manager: GptSettingsManager,
         cost_tracker: GptCostTracker | None = None,
         client_factory: Callable[[str, float], Any] | None = None,
+        gemini_settings_manager: Any | None = None,
+        gemini_client: Any | None = None,
     ) -> None:
         self.settings_manager = settings_manager
         self.cost_tracker = cost_tracker
         self._client_factory = client_factory
+        self.gemini_settings_manager = gemini_settings_manager
+        self.gemini_client = gemini_client
 
     def _create_client(self, api_key: str, timeout_sec: float) -> Any:
         if self._client_factory is not None:
@@ -155,24 +159,18 @@ class GptReferencePredictor:
         image_id: str | None = None,
         job_id: str | None = None,
         token: CancellationToken | None = None,
+        vision_provider: str = "openai",
     ) -> ReferenceGptOutput:
-        """Predict object classes, descriptions, and candidate pixel bboxes in ONE Responses API call."""
+        """Predict object classes, descriptions, and candidate pixel bboxes in ONE API call."""
         if token is not None:
             token.check_point()
-        api_key = self.settings_manager.get_api_key()
-        if not api_key:
-            raise InferenceError(
-                "OpenAI API key not found. Configure gpt-api-key.txt or save a key in Settings."
-            )
 
-        cfg = self.settings_manager.load()
-        target_model = (model_id or cfg.model_id or DEFAULT_GPT_MODEL_ID).strip()
-        detail = (detail_level or cfg.detail_level or "auto").strip().lower()
+        use_gemini = (vision_provider or "openai").strip().lower() == "gemini"
         h, w = image_bgr.shape[:2]
 
         class_lookup = {c.strip().lower(): (idx, c.strip()) for idx, c in enumerate(class_names) if c and c.strip()}
         if not class_lookup:
-            raise InferenceError("No project/reference classes available for GPT prediction.")
+            raise InferenceError("No project/reference classes available for vision prediction.")
 
         ref_context = (
             reference_knowledge.format_prompt_context()
@@ -193,63 +191,116 @@ class GptReferencePredictor:
             f"Analyze this {w}x{h} target image against the reference visual guide and return structured detections "
             f"for allowed classes: {', '.join(c for _, c in class_lookup.values())}."
         )
-        data_url = encode_image_bgr_to_data_url(image_bgr, quality=92)
-        client = self._create_client(api_key, float(cfg.request_timeout_sec))
 
-        try:
-            resp = client.responses.parse(
-                model=target_model,
-                instructions=instructions,
-                input=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "input_text", "text": prompt},
-                            {"type": "input_image", "image_url": data_url, "detail": detail},
-                        ],
-                    }
-                ],
-                text_format=RefTargetDetectionResponse,
-                timeout=float(cfg.request_timeout_sec),
-            )
-            parsed: RefTargetDetectionResponse | None = getattr(resp, "output_parsed", None)
-            if parsed is None:
-                raw_txt = str(getattr(resp, "output_text", "") or "").strip()
-                parsed = (
-                    RefTargetDetectionResponse.model_validate_json(raw_txt)
-                    if raw_txt
-                    else RefTargetDetectionResponse()
+        if use_gemini:
+            from app.modules.gemini_vision.gemini_api_client import GeminiApiClient
+            from app.modules.gemini_vision.gemini_settings import DEFAULT_GEMINI_MODEL_ID
+
+            api_key = self.gemini_settings_manager.get_api_key() if self.gemini_settings_manager else None
+            if not api_key:
+                raise InferenceError("Gemini API key not found. Configure gemini-api-key.txt or save a key in Settings.")
+            gem_cfg = self.gemini_settings_manager.load() if self.gemini_settings_manager else None
+            target_model = (model_id or (gem_cfg.model_id if gem_cfg else DEFAULT_GEMINI_MODEL_ID)).strip()
+            g_client = self.gemini_client or GeminiApiClient()
+            try:
+                parsed, usage = g_client.generate_structured(
+                    api_key=api_key,
+                    model_id=target_model,
+                    prompt_text=prompt,
+                    images_bgr=[image_bgr],
+                    schema_cls=RefTargetDetectionResponse,
+                    instructions=instructions,
+                    token=token,
                 )
-            usage = extract_token_usage(resp)
-            if self.cost_tracker is not None:
-                self.cost_tracker.record_usage(
-                    ApiUsageRecord(
-                        job_id=job_id,
-                        provider="openai",
-                        model_name=target_model,
-                        image_id=image_id,
-                        input_tokens=usage.input_tokens,
-                        output_tokens=usage.output_tokens,
-                        total_tokens=usage.total_tokens,
-                        status="success",
+                if self.cost_tracker is not None:
+                    self.cost_tracker.record_usage(
+                        ApiUsageRecord(
+                            job_id=job_id,
+                            provider="gemini",
+                            model_name=target_model,
+                            image_id=image_id,
+                            input_tokens=usage.input_tokens,
+                            output_tokens=usage.output_tokens,
+                            total_tokens=usage.total_tokens,
+                            status="success",
+                        )
                     )
-                )
-        except JobCancelledError:
-            raise
-        except Exception as exc:
-            safe = sanitize_secrets(str(exc), (api_key,))
-            if self.cost_tracker is not None:
-                self.cost_tracker.record_usage(
-                    ApiUsageRecord(
-                        job_id=job_id,
-                        provider="openai",
-                        model_name=target_model,
-                        image_id=image_id,
-                        status="error",
-                        error_message=safe[:500],
+            except JobCancelledError:
+                raise
+            except Exception as exc:
+                safe = sanitize_secrets(str(exc), (api_key,))
+                if self.cost_tracker is not None:
+                    self.cost_tracker.record_usage(
+                        ApiUsageRecord(job_id=job_id, provider="gemini", model_name=target_model, image_id=image_id, status="error", error_message=safe[:500])
                     )
+                raise InferenceError(f"Gemini reference prediction failed: {safe}") from exc
+        else:
+            api_key = self.settings_manager.get_api_key()
+            if not api_key:
+                raise InferenceError(
+                    "OpenAI API key not found. Configure gpt-api-key.txt or save a key in Settings."
                 )
-            raise InferenceError(f"GPT reference prediction failed: {safe}") from exc
+
+            cfg = self.settings_manager.load()
+            target_model = (model_id or cfg.model_id or DEFAULT_GPT_MODEL_ID).strip()
+            detail = (detail_level or cfg.detail_level or "auto").strip().lower()
+            data_url = encode_image_bgr_to_data_url(image_bgr, quality=92)
+            client = self._create_client(api_key, float(cfg.request_timeout_sec))
+
+            try:
+                resp = client.responses.parse(
+                    model=target_model,
+                    instructions=instructions,
+                    input=[
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "input_text", "text": prompt},
+                                {"type": "input_image", "image_url": data_url, "detail": detail},
+                            ],
+                        }
+                    ],
+                    text_format=RefTargetDetectionResponse,
+                    timeout=float(cfg.request_timeout_sec),
+                )
+                parsed = getattr(resp, "output_parsed", None)
+                if parsed is None:
+                    raw_txt = str(getattr(resp, "output_text", "") or "").strip()
+                    parsed = (
+                        RefTargetDetectionResponse.model_validate_json(raw_txt)
+                        if raw_txt
+                        else RefTargetDetectionResponse()
+                    )
+                usage = extract_token_usage(resp)
+                if self.cost_tracker is not None:
+                    self.cost_tracker.record_usage(
+                        ApiUsageRecord(
+                            job_id=job_id,
+                            provider="openai",
+                            model_name=target_model,
+                            image_id=image_id,
+                            input_tokens=usage.input_tokens,
+                            output_tokens=usage.output_tokens,
+                            total_tokens=usage.total_tokens,
+                            status="success",
+                        )
+                    )
+            except JobCancelledError:
+                raise
+            except Exception as exc:
+                safe = sanitize_secrets(str(exc), (api_key,))
+                if self.cost_tracker is not None:
+                    self.cost_tracker.record_usage(
+                        ApiUsageRecord(
+                            job_id=job_id,
+                            provider="openai",
+                            model_name=target_model,
+                            image_id=image_id,
+                            status="error",
+                            error_message=safe[:500],
+                        )
+                    )
+                raise InferenceError(f"GPT reference prediction failed: {safe}") from exc
 
         preds: list[RawPrediction] = []
         rejected_reasons: list[str] = []
@@ -308,19 +359,12 @@ class GptReferencePredictor:
         image_id: str | None = None,
         job_id: str | None = None,
         token: CancellationToken | None = None,
+        vision_provider: str = "openai",
     ) -> ReferenceGptOutput:
-        """Resolve all YOLO candidate classes and catch missed objects in ONE single image-level GPT call."""
+        """Resolve all YOLO candidate classes and catch missed objects in ONE single image-level Vision call."""
         if token is not None:
             token.check_point()
-        api_key = self.settings_manager.get_api_key()
-        if not api_key:
-            raise InferenceError(
-                "OpenAI API key not found. Configure gpt-api-key.txt or save a key in Settings."
-            )
-
-        cfg = self.settings_manager.load()
-        target_model = (model_id or cfg.model_id or DEFAULT_GPT_MODEL_ID).strip()
-        detail = (detail_level or cfg.detail_level or "auto").strip().lower()
+        use_gemini = (vision_provider or "openai").strip().lower() == "gemini"
         h, w = image_bgr.shape[:2]
 
         class_lookup = {c.strip().lower(): (idx, c.strip()) for idx, c in enumerate(class_names) if c and c.strip()}
@@ -356,63 +400,123 @@ class GptReferencePredictor:
             f"YOLO candidate proposals:\n{cand_block}\n\n"
             "Analyze the image once and resolve all candidates + any missed reference objects."
         )
-        data_url = encode_image_bgr_to_data_url(image_bgr, quality=92)
-        client = self._create_client(api_key, float(cfg.request_timeout_sec))
 
-        try:
-            resp = client.responses.parse(
-                model=target_model,
-                instructions=instructions,
-                input=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "input_text", "text": prompt},
-                            {"type": "input_image", "image_url": data_url, "detail": detail},
-                        ],
-                    }
-                ],
-                text_format=RefYoloResolutionResponse,
-                timeout=float(cfg.request_timeout_sec),
-            )
-            parsed: RefYoloResolutionResponse | None = getattr(resp, "output_parsed", None)
-            if parsed is None:
-                raw_txt = str(getattr(resp, "output_text", "") or "").strip()
-                parsed = (
-                    RefYoloResolutionResponse.model_validate_json(raw_txt)
-                    if raw_txt
-                    else RefYoloResolutionResponse()
+        if use_gemini:
+            from app.modules.gemini_vision.gemini_api_client import GeminiApiClient
+            from app.modules.gemini_vision.gemini_settings import DEFAULT_GEMINI_MODEL_ID
+
+            api_key = self.gemini_settings_manager.get_api_key() if self.gemini_settings_manager else None
+            if not api_key:
+                raise InferenceError("Gemini API key not found. Configure gemini-api-key.txt or save a key in Settings.")
+            gem_cfg = self.gemini_settings_manager.load() if self.gemini_settings_manager else None
+            target_model = (model_id or (gem_cfg.model_id if gem_cfg else DEFAULT_GEMINI_MODEL_ID)).strip()
+            g_client = self.gemini_client or GeminiApiClient()
+            try:
+                parsed, usage = g_client.generate_structured(
+                    api_key=api_key,
+                    model_id=target_model,
+                    prompt_text=prompt,
+                    images_bgr=[image_bgr],
+                    schema_cls=RefYoloResolutionResponse,
+                    instructions=instructions,
+                    token=token,
                 )
-            usage = extract_token_usage(resp)
-            if self.cost_tracker is not None:
-                self.cost_tracker.record_usage(
-                    ApiUsageRecord(
-                        job_id=job_id,
-                        provider="openai",
-                        model_name=target_model,
-                        image_id=image_id,
-                        input_tokens=usage.input_tokens,
-                        output_tokens=usage.output_tokens,
-                        total_tokens=usage.total_tokens,
-                        status="success",
+                if self.cost_tracker is not None:
+                    self.cost_tracker.record_usage(
+                        ApiUsageRecord(
+                            job_id=job_id,
+                            provider="gemini",
+                            model_name=target_model,
+                            image_id=image_id,
+                            input_tokens=usage.input_tokens,
+                            output_tokens=usage.output_tokens,
+                            total_tokens=usage.total_tokens,
+                            status="success",
+                        )
                     )
-                )
-        except JobCancelledError:
-            raise
-        except Exception as exc:
-            safe = sanitize_secrets(str(exc), (api_key,))
-            if self.cost_tracker is not None:
-                self.cost_tracker.record_usage(
-                    ApiUsageRecord(
-                        job_id=job_id,
-                        provider="openai",
-                        model_name=target_model,
-                        image_id=image_id,
-                        status="error",
-                        error_message=safe[:500],
+            except JobCancelledError:
+                raise
+            except Exception as exc:
+                safe = sanitize_secrets(str(exc), (api_key,))
+                if self.cost_tracker is not None:
+                    self.cost_tracker.record_usage(
+                        ApiUsageRecord(
+                            job_id=job_id,
+                            provider="gemini",
+                            model_name=target_model,
+                            image_id=image_id,
+                            status="error",
+                            error_message=safe[:500],
+                        )
                     )
+                raise InferenceError(f"Gemini YOLO-candidate resolution failed: {safe}") from exc
+        else:
+            api_key = self.settings_manager.get_api_key()
+            if not api_key:
+                raise InferenceError(
+                    "OpenAI API key not found. Configure gpt-api-key.txt or save a key in Settings."
                 )
-            raise InferenceError(f"GPT YOLO-candidate resolution failed: {safe}") from exc
+
+            cfg = self.settings_manager.load()
+            target_model = (model_id or cfg.model_id or DEFAULT_GPT_MODEL_ID).strip()
+            detail = (detail_level or cfg.detail_level or "auto").strip().lower()
+            data_url = encode_image_bgr_to_data_url(image_bgr, quality=92)
+            client = self._create_client(api_key, float(cfg.request_timeout_sec))
+
+            try:
+                resp = client.responses.parse(
+                    model=target_model,
+                    instructions=instructions,
+                    input=[
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "input_text", "text": prompt},
+                                {"type": "input_image", "image_url": data_url, "detail": detail},
+                            ],
+                        }
+                    ],
+                    text_format=RefYoloResolutionResponse,
+                    timeout=float(cfg.request_timeout_sec),
+                )
+                parsed = getattr(resp, "output_parsed", None)
+                if parsed is None:
+                    raw_txt = str(getattr(resp, "output_text", "") or "").strip()
+                    parsed = (
+                        RefYoloResolutionResponse.model_validate_json(raw_txt)
+                        if raw_txt
+                        else RefYoloResolutionResponse()
+                    )
+                usage = extract_token_usage(resp)
+                if self.cost_tracker is not None:
+                    self.cost_tracker.record_usage(
+                        ApiUsageRecord(
+                            job_id=job_id,
+                            provider="openai",
+                            model_name=target_model,
+                            image_id=image_id,
+                            input_tokens=usage.input_tokens,
+                            output_tokens=usage.output_tokens,
+                            total_tokens=usage.total_tokens,
+                            status="success",
+                        )
+                    )
+            except JobCancelledError:
+                raise
+            except Exception as exc:
+                safe = sanitize_secrets(str(exc), (api_key,))
+                if self.cost_tracker is not None:
+                    self.cost_tracker.record_usage(
+                        ApiUsageRecord(
+                            job_id=job_id,
+                            provider="openai",
+                            model_name=target_model,
+                            image_id=image_id,
+                            status="error",
+                            error_message=safe[:500],
+                        )
+                    )
+                raise InferenceError(f"GPT YOLO-candidate resolution failed: {safe}") from exc
 
         preds: list[RawPrediction] = []
         rejected_reasons: list[str] = []

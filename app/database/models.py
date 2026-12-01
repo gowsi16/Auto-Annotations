@@ -51,6 +51,7 @@ class Dataset:
     source_path: str = ""
     managed_path: str = ""
     source_type: str = "images"
+    role: str = "target"
     version: int = 1
     image_count: int = 0
     metadata: dict[str, Any] = field(default_factory=dict)
@@ -60,6 +61,7 @@ class Dataset:
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Dataset:
+        keys = set(row.keys())
         return cls(
             id=str(row["id"]),
             project_id=str(row["project_id"]),
@@ -67,6 +69,7 @@ class Dataset:
             source_path=str(row["source_path"]),
             managed_path=str(row["managed_path"]),
             source_type=str(row["source_type"]),
+            role=str(row["role"]) if "role" in keys else "target",
             version=int(row["version"]),
             image_count=int(row["image_count"]),
             metadata=_loads(row["metadata_json"], {}),
@@ -210,6 +213,7 @@ class PipelineRecord:
 class AnnotationJob:
     project_id: str
     dataset_id: str
+    reference_dataset_id: str | None = None
     pipeline_id: str | None = None
     model_id: str | None = None
     status: str = "queued"
@@ -229,10 +233,12 @@ class AnnotationJob:
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> AnnotationJob:
+        keys = set(row.keys())
         return cls(
             id=str(row["id"]),
             project_id=str(row["project_id"]),
             dataset_id=str(row["dataset_id"]),
+            reference_dataset_id=row["reference_dataset_id"] if "reference_dataset_id" in keys else None,
             pipeline_id=row["pipeline_id"],
             model_id=row["model_id"],
             status=str(row["status"]),

@@ -7,6 +7,7 @@ from typing import Any
 
 from PySide6.QtCore import QObject, QThreadPool, Signal
 
+from app.core.annotation_types import DatasetRole
 from app.core.config import AppConfig, ConfigManager, get_install_dir
 from app.core.logging_config import configure_logging
 from app.database.connection import DatabaseManager
@@ -17,6 +18,10 @@ from app.modules.class_manager.service import ClassManager
 from app.modules.dataset_inspector.service import DatasetInspector
 from app.modules.dataset_manager.service import DatasetManager
 from app.modules.export_engine.service import ExportEngine
+from app.modules.gemini_vision.gemini_settings import (
+    GeminiSettingsManager,
+    resolve_default_gemini_key_file,
+)
 from app.modules.gpt_vision.combined_predictor import CombinedPredictionEngine
 from app.modules.gpt_vision.gpt_cost_tracker import GptCostTracker
 from app.modules.gpt_vision.gpt_settings import GptSettingsManager, resolve_default_api_key_file
@@ -51,6 +56,7 @@ class AppContext:
         persist_bootstrap: bool = True,
         auto_discover_models: bool = False,
         api_key_file: Path | None = None,
+        gemini_api_key_file: Path | None = None,
     ) -> None:
         self.config_manager = ConfigManager(storage_root=storage_root, persist_bootstrap=persist_bootstrap)
         self.config: AppConfig = self.config_manager.config
@@ -61,8 +67,14 @@ class AppContext:
         self.migrator.apply_pending()
 
         eff_key_file = api_key_file if api_key_file is not None else (resolve_default_api_key_file() if persist_bootstrap else None)
+        eff_gem_file = (
+            gemini_api_key_file
+            if gemini_api_key_file is not None
+            else (resolve_default_gemini_key_file() if persist_bootstrap else None)
+        )
         self.settings_repo = SettingsRepository(self.db)
         self.gpt_settings_manager = GptSettingsManager(self.settings_repo, api_key_file=eff_key_file)
+        self.gemini_settings_manager = GeminiSettingsManager(self.settings_repo, api_key_file=eff_gem_file)
         self.gpt_cost_tracker = GptCostTracker(self.db)
 
         self.hardware_manager = HardwareManager()
@@ -77,6 +89,8 @@ class AppContext:
 
         self.active_project_id: str | None = None
         self.active_dataset_id: str | None = None
+        self.active_reference_dataset_id: str | None = None
+        self.active_target_dataset_id: str | None = None
 
         self.model_registry = ModelRegistry(self.db)
         self.inference_engine = InferenceEngine(
@@ -84,6 +98,7 @@ class AppContext:
             self.config,
             self.model_registry,
             gpt_settings_manager=self.gpt_settings_manager,
+            gemini_settings_manager=self.gemini_settings_manager,
         )
         self.refinement_engine = RefinementEngine(self.config, self.model_registry)
         self.review_engine = ReviewEngine(self.db)
@@ -111,6 +126,7 @@ class AppContext:
             reference_engine=self.reference_engine,
             settings_manager=self.gpt_settings_manager,
             cost_tracker=self.gpt_cost_tracker,
+            gemini_settings_manager=self.gemini_settings_manager,
         )
         self.training_engine = TrainingEngine(
             self.db,
@@ -125,27 +141,39 @@ class AppContext:
         projects = self.project_manager.list_projects()
         if projects:
             self.active_project_id = projects[0].id
-            datasets = self.dataset_manager.list_datasets(projects[0].id)
-            if datasets:
-                self.active_dataset_id = datasets[0].id
+            self.sync_role_datasets(projects[0].id)
+
+    def sync_role_datasets(self, project_id: str | None) -> None:
+        """Select sensible active reference, target, and fallback dataset IDs for `project_id`."""
+        self.active_dataset_id = None
+        self.active_reference_dataset_id = None
+        self.active_target_dataset_id = None
+        if not project_id:
+            return
+        datasets = self.dataset_manager.list_datasets(project_id)
+        if not datasets:
+            return
+        refs = [d for d in datasets if getattr(d, "role", DatasetRole.TARGET.value) == DatasetRole.REFERENCE.value]
+        targets = [d for d in datasets if getattr(d, "role", DatasetRole.TARGET.value) == DatasetRole.TARGET.value]
+        self.active_reference_dataset_id = refs[0].id if refs else None
+        self.active_target_dataset_id = targets[0].id if targets else None
+        self.active_dataset_id = targets[0].id if targets else datasets[0].id
 
     def discover_default_models(self) -> None:
-        """Register local bundled weights in `models/` and the GPT Vision API provider."""
+        """Register local bundled weights in `models/` and the GPT/Gemini Vision API providers."""
         models_dir = get_install_dir() / "models"
         if models_dir.exists():
             self.model_registry.discover_local_models(models_dir)
         gpt_cfg = self.gpt_settings_manager.load()
         self.model_registry.register_gpt_vision_provider(model_id=gpt_cfg.model_id)
+        gem_cfg = self.gemini_settings_manager.load()
+        self.model_registry.register_gemini_vision_provider(model_id=gem_cfg.model_id)
 
     def set_active_project(self, project_id: str | None) -> None:
         if project_id == self.active_project_id:
             return
         self.active_project_id = project_id
-        self.active_dataset_id = None
-        if project_id:
-            datasets = self.dataset_manager.list_datasets(project_id)
-            if datasets:
-                self.active_dataset_id = datasets[0].id
+        self.sync_role_datasets(project_id)
         self.signals.active_project_changed.emit(project_id or "")
 
     def shutdown(self) -> None:

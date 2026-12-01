@@ -229,7 +229,8 @@ class TrainingPage(QWidget):
             return
 
         for ds in self.ctx.dataset_manager.list_datasets(pid):
-            self.dataset_combo.addItem(f"{ds.name} (v{ds.version})", ds.id)
+            role_tag = getattr(ds, "role", "target").upper()
+            self.dataset_combo.addItem(f"[{role_tag}] {ds.name} (v{ds.version})", ds.id)
 
         runs = self.ctx.training_engine.list_experiments(pid)
         self.exp_table.setRowCount(len(runs))

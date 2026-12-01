@@ -27,9 +27,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.core.annotation_types import ImageStatus
 from app.core.context import AppContext
 from app.database.models import ImageRecord
 from app.ui.theme import COLORS
+from app.ui.widgets.auto_annotate_dialog import launch_auto_annotate_unannotated
 from app.ui.widgets.common import PageHeader
 from app.workers.base_worker import CancellationToken, FunctionWorker
 
@@ -47,6 +49,7 @@ class DatasetsPage(QWidget):
         self._build_ui()
         self.ctx.signals.active_project_changed.connect(lambda _pid: self.refresh())
         self.ctx.signals.datasets_updated.connect(lambda _pid: self.refresh())
+        self.ctx.signals.annotations_updated.connect(lambda _pid: self._load_images_page(reset_page=False))
         self.refresh()
 
     def _build_ui(self) -> None:
@@ -95,9 +98,17 @@ class DatasetsPage(QWidget):
         self.split_filter.addItems(["all", "unassigned", "train", "val", "test"])
         self.split_filter.currentTextChanged.connect(lambda _t: self._load_images_page(reset_page=True))
 
+        self.status_filter = QComboBox()
+        self.status_filter.addItems(["all"] + [s.value for s in ImageStatus])
+        self.status_filter.currentTextChanged.connect(lambda _t: self._load_images_page(reset_page=True))
+
         self.inspect_btn = QPushButton("Run Quality Inspection")
         self.inspect_btn.setObjectName("SuccessButton")
         self.inspect_btn.clicked.connect(self._run_inspection)
+
+        self.auto_annotate_btn = QPushButton("Auto Annotate Unannotated...")
+        self.auto_annotate_btn.setObjectName("PrimaryButton")
+        self.auto_annotate_btn.clicked.connect(self._auto_annotate_unannotated)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setVisible(False)
@@ -111,7 +122,10 @@ class DatasetsPage(QWidget):
         bar_row.addWidget(self.dataset_combo)
         bar_row.addWidget(QLabel("Split:"))
         bar_row.addWidget(self.split_filter)
+        bar_row.addWidget(QLabel("Status:"))
+        bar_row.addWidget(self.status_filter)
         bar_row.addWidget(self.inspect_btn)
+        bar_row.addWidget(self.auto_annotate_btn)
         bar_row.addStretch(1)
         bar_row.addWidget(self.progress_bar)
         bar_row.addWidget(self.cancel_btn)
@@ -215,8 +229,16 @@ class DatasetsPage(QWidget):
 
         split_val = self.split_filter.currentText()
         split = None if split_val == "all" else split_val
+        status_val = self.status_filter.currentText()
+        status = None if status_val == "all" else status_val
         offset = self._current_page * self.PAGE_SIZE
-        images = self.ctx.dataset_manager.list_images(ds_id, split=split, limit=self.PAGE_SIZE, offset=offset)
+        images = self.ctx.dataset_manager.list_images(
+            ds_id,
+            status=status,
+            split=split,
+            limit=self.PAGE_SIZE,
+            offset=offset,
+        )
 
         self.images_table.setRowCount(len(images))
         for r, im in enumerate(images):
@@ -253,6 +275,23 @@ class DatasetsPage(QWidget):
             return
         scaled = pm.scaled(QSize(340, 220), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
         self.preview_lbl.setPixmap(scaled)
+
+    def _selected_image_record(self) -> ImageRecord | None:
+        row = self.images_table.currentRow()
+        if row < 0:
+            return None
+        item = self.images_table.item(row, 0)
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def _auto_annotate_unannotated(self) -> None:
+        launch_auto_annotate_unannotated(
+            parent=self,
+            ctx=self.ctx,
+            project_id=self.ctx.active_project_id,
+            dataset_id=self.ctx.active_dataset_id,
+            current_image=self._selected_image_record(),
+            on_complete_cb=lambda _res: self._load_images_page(reset_page=False),
+        )
 
     def _require_project(self) -> str | None:
         if not self.ctx.active_project_id:

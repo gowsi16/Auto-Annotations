@@ -68,6 +68,9 @@ class ProviderType(StrEnum):
     GPT = "gpt"
     GPT_SAM2 = "gpt_sam2"
     GPT_YOLO_SAM = "gpt_yolo_sam"
+    GEMINI = "gemini"
+    GEMINI_SAM2 = "gemini_sam2"
+    GEMINI_YOLO_SAM = "gemini_yolo_sam"
     YOLO_SAM = "yolo_sam"
     SAM2_REFINED = "sam2_refined"
     IMPORTED = "imported"
@@ -79,6 +82,13 @@ class CombinedPredictionMode(StrEnum):
     GPT_YOLO_SAM = "gpt_yolo_sam"
     YOLO_SAM = "yolo_sam"
     GPT_SAM = "gpt_sam"
+
+
+class DatasetRole(StrEnum):
+    """Explicit role separating Reference Example Datasets from Unannotated Target Datasets."""
+
+    REFERENCE = "reference"
+    TARGET = "target"
 
 
 class DatasetSplit(StrEnum):

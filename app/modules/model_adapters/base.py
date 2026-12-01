@@ -32,6 +32,7 @@ class AdapterType(StrEnum):
     SAM2 = "sam2"
     MOBILE_SAM = "mobile_sam"
     GPT_VISION = "gpt_vision"
+    GEMINI_VISION = "gemini_vision"
 
 
 @dataclass(slots=True)

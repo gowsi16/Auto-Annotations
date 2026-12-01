@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from app import APP_NAME, APP_VERSION
 from app.core.context import AppContext
 from app.core.logging_config import get_logger
+from app.modules.gemini_vision.gemini_settings import resolve_default_gemini_key_file
 from app.modules.gpt_vision.gpt_settings import resolve_default_api_key_file
 from app.ui.main_window import MainWindow
 from app.ui.theme import apply_dark_industrial_theme
@@ -45,6 +46,7 @@ def main(argv: list[str] | None = None) -> int:
         persist_bootstrap=(args.data_dir is None),
         auto_discover_models=True,
         api_key_file=resolve_default_api_key_file(),
+        gemini_api_key_file=resolve_default_gemini_key_file(),
     )
     QPixmapCache.setCacheLimit(ctx.config.pixmap_cache_mb * 1024)
     logger = get_logger("main")
@@ -63,7 +65,25 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.smoke_test:
         def _run_smoke() -> None:
-            for key in ("projects", "datasets", "reference", "ref_predict", "studio", "models", "pipelines", "jobs", "training", "exports", "settings", "dashboard"):
+            for key in (
+                "home",
+                "projects",
+                "upload_dataset",
+                "auto_annotate",
+                "review_edit",
+                "training",
+                "export_dataset",
+                "advanced_settings",
+                "models",
+                "pipelines",
+                "settings_providers",
+                "reference",
+                "ref_predict",
+                "datasets",
+                "jobs",
+                "settings",
+                "home",
+            ):
                 window.navigate_to(key)
             window.close()
 

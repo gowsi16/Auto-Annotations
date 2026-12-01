@@ -7,7 +7,15 @@ from pathlib import Path
 from typing import Any, Callable
 import yaml
 
-from app.core.annotation_types import AnnotationSource, DatasetSplit, ImageStatus, ReviewStatus, TaskType
+from app.core.annotation_types import (
+    AnnotationSource,
+    DatasetRole,
+    DatasetSplit,
+    ImageStatus,
+    ProviderType,
+    ReviewStatus,
+    TaskType,
+)
 from app.core.config import AppConfig
 from app.core.exceptions import DatasetError
 from app.core.logging_config import get_logger
@@ -52,8 +60,31 @@ class DatasetManager:
         self.project_repo = ProjectRepository(db)
         self.class_manager = ClassManager(db)
 
-    def list_datasets(self, project_id: str) -> list[Dataset]:
-        return self.dataset_repo.list_by_project(project_id)
+    def list_datasets(self, project_id: str, role: str | None = None) -> list[Dataset]:
+        return self.dataset_repo.list_by_project(project_id, role=role)
+
+    def dataset_role_metrics(self, dataset_id: str) -> dict[str, Any]:
+        """Return clean counts & validation summary for Reference vs Target dataset cards."""
+        ds = self.get_dataset(dataset_id)
+        imgs = self.image_repo.list_by_dataset(dataset_id)
+        ann_count = self.dataset_repo.annotation_count(dataset_id)
+        cls_count = self.dataset_repo.class_count(dataset_id)
+        corrupt = sum(1 for im in imgs if im.is_corrupt)
+        unannotated = sum(1 for im in imgs if not im.is_corrupt and im.annotation_status == ImageStatus.UNANNOTATED.value)
+        verified_gt = sum(1 for im in imgs if im.is_verified_ground_truth)
+        return {
+            "dataset": ds,
+            "name": ds.name,
+            "role": ds.role,
+            "image_count": len(imgs),
+            "annotation_count": ann_count,
+            "class_count": cls_count,
+            "corrupt_count": corrupt,
+            "unannotated_count": unannotated,
+            "verified_gt_count": verified_gt,
+            "source_path": ds.source_path,
+            "is_valid": (len(imgs) > 0 and corrupt < len(imgs) and (ds.role != DatasetRole.REFERENCE.value or ann_count > 0)),
+        }
 
     def get_dataset(self, dataset_id: str) -> Dataset:
         ds = self.dataset_repo.get(dataset_id)
@@ -86,6 +117,7 @@ class DatasetManager:
         compute_hashes: bool = True,
         progress_cb: Callable[[int, int, str], None] | None = None,
         token: CancellationToken | None = None,
+        role: str = DatasetRole.TARGET.value,
     ) -> ImportSummary:
         """Import individual image files or directory trees non-destructively."""
         if not source_paths:
@@ -114,6 +146,7 @@ class DatasetManager:
             name=(dataset_name or f"{base_label}_v{version}").strip(),
             source_path=str(source_paths[0].resolve()),
             source_type="images",
+            role=role,
             version=version,
         )
         managed_root = self.app_config.datasets_dir / project_id / ds.id
@@ -157,6 +190,7 @@ class DatasetManager:
                 sha256=sha,
                 dhash=dhash or "",
                 split=split,
+                is_reference=(role == DatasetRole.REFERENCE.value and probe.is_valid),
                 annotation_status=ImageStatus.FAILED.value if not probe.is_valid else ImageStatus.UNANNOTATED.value,
                 is_corrupt=not probe.is_valid,
                 error_message=probe.error or "",
@@ -191,6 +225,7 @@ class DatasetManager:
         dataset_name: str | None = None,
         progress_cb: Callable[[int, int, str], None] | None = None,
         token: CancellationToken | None = None,
+        role: str = DatasetRole.TARGET.value,
     ) -> ImportSummary:
         """Safely extract a ZIP archive into managed storage and import images or YOLO structure."""
         zip_file = Path(zip_path)
@@ -213,9 +248,11 @@ class DatasetManager:
                 copy_to_workspace=True,
                 progress_cb=progress_cb,
                 token=token,
+                role=role,
             )
             summary.dataset.source_path = str(zip_file.resolve())
             summary.dataset.source_type = "zip_yolo"
+            summary.dataset.role = role
             self.dataset_repo.update(summary.dataset)
             return summary
 
@@ -226,9 +263,11 @@ class DatasetManager:
             copy_to_workspace=True,
             progress_cb=progress_cb,
             token=token,
+            role=role,
         )
         summary.dataset.source_path = str(zip_file.resolve())
         summary.dataset.source_type = "zip"
+        summary.dataset.role = role
         self.dataset_repo.update(summary.dataset)
         return summary
 
@@ -241,6 +280,7 @@ class DatasetManager:
         imported_review_status: str = ReviewStatus.APPROVED.value,
         progress_cb: Callable[[int, int, str], None] | None = None,
         token: CancellationToken | None = None,
+        role: str = DatasetRole.TARGET.value,
     ) -> ImportSummary:
         """Import an existing YOLO Detection or Segmentation dataset preserving original files."""
         root = Path(yolo_root)
@@ -257,12 +297,16 @@ class DatasetManager:
         if not image_entries:
             raise DatasetError(f"No supported images found in YOLO dataset: {root}")
 
+        is_ref_role = role == DatasetRole.REFERENCE.value
+        eff_review_status = ReviewStatus.VERIFIED_GROUND_TRUTH.value if is_ref_role else imported_review_status
+
         version = self.dataset_repo.next_version(project_id)
         ds = Dataset(
             project_id=project_id,
             name=(dataset_name or f"{root.name}_yolo_v{version}").strip(),
             source_path=str(root.resolve()),
             source_type="yolo",
+            role=role,
             version=version,
         )
         managed_root = self.app_config.datasets_dir / project_id / ds.id
@@ -321,6 +365,7 @@ class DatasetManager:
                 sha256=sha,
                 dhash=dhash or "",
                 split=split,
+                is_reference=is_ref_role,
                 annotation_status=ImageStatus.UNANNOTATED.value,
                 metadata={"label_path": str(label_path) if label_path else ""},
             )
@@ -343,7 +388,7 @@ class DatasetManager:
                         height=probe.height,
                         class_defs=class_defs,
                         class_manager=self.class_manager,
-                        review_status=imported_review_status,
+                        review_status=eff_review_status,
                     )
                     if line_errors:
                         for err in line_errors:
@@ -351,10 +396,16 @@ class DatasetManager:
                         img_rec.metadata["label_issue"] = "invalid_label"
                         img_rec.metadata["label_errors"] = line_errors
                     if parsed:
+                        if is_ref_role:
+                            for rec_ann in parsed:
+                                rec_ann.is_ground_truth = True
+                                rec_ann.source = AnnotationSource.HUMAN.value
+                                rec_ann.provider_type = ProviderType.MANUAL_GT.value
+                            img_rec.is_verified_ground_truth = True
                         annotation_records.extend(parsed)
                         img_rec.annotation_status = (
                             ImageStatus.APPROVED.value
-                            if imported_review_status == ReviewStatus.APPROVED.value
+                            if eff_review_status in {ReviewStatus.APPROVED.value, ReviewStatus.VERIFIED_GROUND_TRUTH.value}
                             else ImageStatus.IN_REVIEW.value
                         )
 
@@ -397,6 +448,7 @@ class DatasetManager:
         frame_stride: int = 15,
         max_frames: int = 300,
         target_fps: float | None = None,
+        role: str = DatasetRole.TARGET.value,
         progress_cb: Callable[[int, int, str], None] | None = None,
         token: CancellationToken | None = None,
     ) -> ImportSummary:
@@ -417,6 +469,7 @@ class DatasetManager:
             name=(dataset_name or f"{vid.stem}_frames_v{version}").strip(),
             source_path=str(vid.resolve()),
             source_type="video",
+            role=role,
             version=version,
         )
         managed_root = self.app_config.datasets_dir / project_id / ds.id / "frames"

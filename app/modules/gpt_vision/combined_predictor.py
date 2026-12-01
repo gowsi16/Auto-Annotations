@@ -114,6 +114,7 @@ class CombinedPredictionEngine:
         cost_tracker: GptCostTracker | None = None,
         analyzer: GptReferenceAnalyzer | None = None,
         predictor: GptReferencePredictor | None = None,
+        gemini_settings_manager: Any | None = None,
     ) -> None:
         self.db = db
         self.app_config = app_config
@@ -122,9 +123,20 @@ class CombinedPredictionEngine:
         self.refinement_engine = refinement_engine
         self.reference_engine = reference_engine
         self.settings_manager = settings_manager
+        self.gemini_settings_manager = gemini_settings_manager
         self.cost_tracker = cost_tracker or GptCostTracker(db)
-        self.analyzer = analyzer or GptReferenceAnalyzer(db, app_config, settings_manager, self.cost_tracker)
-        self.predictor = predictor or GptReferencePredictor(settings_manager, self.cost_tracker)
+        self.analyzer = analyzer or GptReferenceAnalyzer(
+            db,
+            app_config,
+            settings_manager,
+            self.cost_tracker,
+            gemini_settings_manager=gemini_settings_manager,
+        )
+        self.predictor = predictor or GptReferencePredictor(
+            settings_manager,
+            self.cost_tracker,
+            gemini_settings_manager=gemini_settings_manager,
+        )
 
         self.img_repo = ImageRepository(db)
         self.ds_repo = DatasetRepository(db)
@@ -160,6 +172,7 @@ class CombinedPredictionEngine:
         yolo_model_id: str | None = None,
         sam_model_id: str | None = None,
         gpt_model_id: str | None = None,
+        reference_dataset_id: str | None = None,
         target_image_ids: list[str] | None = None,
         confidence_threshold: float = 0.25,
         iou_threshold: float = 0.45,
@@ -168,6 +181,7 @@ class CombinedPredictionEngine:
         batch_size: int = 8,
         progress_cb: Callable[[int, int, str], None] | None = None,
         token: CancellationToken | None = None,
+        vision_provider: str = "openai",
     ) -> CombinedBatchSummary:
         """Run Reference-Based AI Prediction cleanly on target images in background batches."""
         try:
@@ -208,7 +222,13 @@ class CombinedPredictionEngine:
         if not sam_model_id:
             raise ValidationError(f"Mode '{eff_mode.value}' requires selecting a SAM model for segmentation masks.")
 
-        eff_gpt_model = (gpt_model_id or self.settings_manager.load().model_id or DEFAULT_GPT_MODEL_ID).strip()
+        is_gemini_prov = (vision_provider or "openai").strip().lower() == "gemini"
+        if gpt_model_id:
+            eff_gpt_model = gpt_model_id.strip()
+        elif is_gemini_prov and self.gemini_settings_manager is not None:
+            eff_gpt_model = (self.gemini_settings_manager.load().model_id or "gemini-3.8-flash").strip()
+        else:
+            eff_gpt_model = (self.settings_manager.load().model_id or DEFAULT_GPT_MODEL_ID).strip()
 
         summary = CombinedBatchSummary(
             mode=eff_mode.value,
@@ -219,11 +239,12 @@ class CombinedPredictionEngine:
         # Stage 0: Cached Reference Knowledge Understanding (once per reference set, never per target!)
         ref_knowledge: CachedReferenceKnowledge | None = None
         if needs_gpt:
-            ref_images = self.reference_engine.list_project_reference_images(project_id, dataset_id=dataset_id)
+            ref_lookup_ds = reference_dataset_id or dataset_id
+            ref_images = self.reference_engine.list_project_reference_images(project_id, dataset_id=ref_lookup_ds)
             if not ref_images:
                 raise ValidationError(
-                    "GPT reference modes require at least 1 manually annotated reference image. "
-                    "Upload annotated references or annotate reference images first."
+                    "Vision reference modes require at least 1 manually annotated reference image. "
+                    "Upload a Reference Dataset or annotate reference images first."
                 )
             ref_anns: dict[str, list[AnnotationRecord]] = {
                 im.id: [
@@ -234,15 +255,16 @@ class CombinedPredictionEngine:
                 for im in ref_images
             }
             if progress_cb:
-                progress_cb(0, len(targets), f"Preparing GPT reference understanding ({len(ref_images)} refs)...")
+                progress_cb(0, len(targets), f"Preparing reference understanding ({len(ref_images)} refs)...")
             ref_knowledge = self.analyzer.analyze_or_load_cached(
                 project_id=project_id,
-                dataset_id=dataset_id,
+                dataset_id=ref_lookup_ds,
                 ref_images=ref_images,
                 anns_by_img=ref_anns,
                 class_names=project_classes,
                 model_id=eff_gpt_model,
                 token=token,
+                vision_provider=vision_provider,
             )
             summary.reference_knowledge = ref_knowledge
             summary.used_cached_reference = ref_knowledge.from_cache
@@ -335,6 +357,7 @@ class CombinedPredictionEngine:
                                 min_confidence=float(confidence_threshold),
                                 image_id=im.id,
                                 token=token,
+                                vision_provider=vision_provider,
                             )
                         else:
                             out = self.predictor.predict_target_image(
@@ -345,6 +368,7 @@ class CombinedPredictionEngine:
                                 min_confidence=float(confidence_threshold),
                                 image_id=im.id,
                                 token=token,
+                                vision_provider=vision_provider,
                             )
                         proposals_by_img[im.id] = out.predictions
                         gpt_notes_by_img[im.id] = out.image_notes

@@ -21,8 +21,8 @@ class DatasetRepository:
                 """
                 INSERT INTO datasets (
                     id, project_id, name, source_path, managed_path, source_type,
-                    version, image_count, metadata_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    role, version, image_count, metadata_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     dataset.id,
@@ -31,6 +31,7 @@ class DatasetRepository:
                     dataset.source_path,
                     dataset.managed_path,
                     dataset.source_type,
+                    dataset.role,
                     dataset.version,
                     dataset.image_count,
                     json.dumps(dataset.metadata),
@@ -44,11 +45,17 @@ class DatasetRepository:
         row = self.db.query_one("SELECT * FROM datasets WHERE id = ?;", (dataset_id,))
         return Dataset.from_row(row) if row else None
 
-    def list_by_project(self, project_id: str) -> list[Dataset]:
-        rows = self.db.query_all(
-            "SELECT * FROM datasets WHERE project_id = ? ORDER BY created_at DESC;",
-            (project_id,),
-        )
+    def list_by_project(self, project_id: str, role: str | None = None) -> list[Dataset]:
+        if role:
+            rows = self.db.query_all(
+                "SELECT * FROM datasets WHERE project_id = ? AND role = ? ORDER BY created_at DESC;",
+                (project_id, role),
+            )
+        else:
+            rows = self.db.query_all(
+                "SELECT * FROM datasets WHERE project_id = ? ORDER BY created_at DESC;",
+                (project_id,),
+            )
         return [Dataset.from_row(r) for r in rows]
 
     def update(self, dataset: Dataset) -> Dataset:
@@ -58,7 +65,7 @@ class DatasetRepository:
                 """
                 UPDATE datasets
                 SET name = ?, source_path = ?, managed_path = ?, source_type = ?,
-                    version = ?, image_count = ?, metadata_json = ?, updated_at = ?
+                    role = ?, version = ?, image_count = ?, metadata_json = ?, updated_at = ?
                 WHERE id = ?;
                 """,
                 (
@@ -66,6 +73,7 @@ class DatasetRepository:
                     dataset.source_path,
                     dataset.managed_path,
                     dataset.source_type,
+                    dataset.role,
                     dataset.version,
                     dataset.image_count,
                     json.dumps(dataset.metadata),
@@ -74,6 +82,37 @@ class DatasetRepository:
                 ),
             )
         return dataset
+
+    def update_role(self, dataset_id: str, role: str) -> None:
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE datasets SET role = ?, updated_at = ? WHERE id = ?;",
+                (role, utc_now_iso(), dataset_id),
+            )
+
+    def annotation_count(self, dataset_id: str) -> int:
+        row = self.db.query_one(
+            """
+            SELECT COUNT(*) AS c
+            FROM annotations a
+            JOIN images i ON i.id = a.image_id
+            WHERE i.dataset_id = ? AND a.is_deleted = 0 AND a.review_status != 'rejected';
+            """,
+            (dataset_id,),
+        )
+        return int(row["c"]) if row else 0
+
+    def class_count(self, dataset_id: str) -> int:
+        row = self.db.query_one(
+            """
+            SELECT COUNT(DISTINCT LOWER(a.class_name)) AS c
+            FROM annotations a
+            JOIN images i ON i.id = a.image_id
+            WHERE i.dataset_id = ? AND a.is_deleted = 0 AND a.review_status != 'rejected' AND a.class_name != '';
+            """,
+            (dataset_id,),
+        )
+        return int(row["c"]) if row else 0
 
     def delete(self, dataset_id: str) -> None:
         with self.db.transaction() as conn:
@@ -225,6 +264,50 @@ class ImageRepository:
 
     def count_all(self) -> int:
         row = self.db.query_one("SELECT COUNT(*) AS c FROM images;")
+        return int(row["c"]) if row else 0
+
+    def count_reference_images(self, project_id: str | None = None) -> int:
+        if project_id:
+            row = self.db.query_one(
+                """
+                SELECT COUNT(DISTINCT i.id) AS c
+                FROM images i
+                LEFT JOIN datasets d ON d.id = i.dataset_id
+                WHERE i.project_id = ? AND (i.is_reference = 1 OR d.role = 'reference');
+                """,
+                (project_id,),
+            )
+        else:
+            row = self.db.query_one(
+                """
+                SELECT COUNT(DISTINCT i.id) AS c
+                FROM images i
+                LEFT JOIN datasets d ON d.id = i.dataset_id
+                WHERE i.is_reference = 1 OR d.role = 'reference';
+                """
+            )
+        return int(row["c"]) if row else 0
+
+    def count_target_images(self, project_id: str | None = None) -> int:
+        if project_id:
+            row = self.db.query_one(
+                """
+                SELECT COUNT(DISTINCT i.id) AS c
+                FROM images i
+                LEFT JOIN datasets d ON d.id = i.dataset_id
+                WHERE i.project_id = ? AND i.is_reference = 0 AND COALESCE(d.role, 'target') = 'target';
+                """,
+                (project_id,),
+            )
+        else:
+            row = self.db.query_one(
+                """
+                SELECT COUNT(DISTINCT i.id) AS c
+                FROM images i
+                LEFT JOIN datasets d ON d.id = i.dataset_id
+                WHERE i.is_reference = 0 AND COALESCE(d.role, 'target') = 'target';
+                """
+            )
         return int(row["c"]) if row else 0
 
     def count_annotated(self) -> int:

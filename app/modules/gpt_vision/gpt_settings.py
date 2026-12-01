@@ -22,7 +22,7 @@ KEYRING_SERVICE = "AUTO-ANNOTATIONS-OpenAI"
 KEYRING_USERNAME = "openai_api_key"
 VALID_DETAIL_LEVELS = ("auto", "low", "high", "original")
 
-_KEY_PATTERN = re.compile(r"sk-[A-Za-z0-9_-]{8,}")
+_KEY_PATTERN = re.compile(r"(?:sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,})")
 
 
 class KeyringBackendProtocol(Protocol):

@@ -3,6 +3,7 @@
 from app.core.annotation_types import (
     AnnotationSource,
     CombinedPredictionMode,
+    DatasetRole,
     DatasetSplit,
     ImageStatus,
     JobStatus,

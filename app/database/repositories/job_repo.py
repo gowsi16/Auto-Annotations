@@ -20,16 +20,17 @@ class JobRepository:
             conn.execute(
                 """
                 INSERT INTO annotation_jobs (
-                    id, project_id, dataset_id, pipeline_id, model_id, status,
+                    id, project_id, dataset_id, reference_dataset_id, pipeline_id, model_id, status,
                     total_images, processed_images, empty_images, failed_images,
                     annotations_created, config_snapshot_json, report_json,
                     error_message, created_at, started_at, finished_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     job.id,
                     job.project_id,
                     job.dataset_id,
+                    job.reference_dataset_id,
                     job.pipeline_id,
                     job.model_id,
                     job.status,
@@ -65,6 +66,12 @@ class JobRepository:
                 (limit,),
             )
         return [AnnotationJob.from_row(r) for r in rows]
+
+    def count_active(self) -> int:
+        row = self.db.query_one(
+            "SELECT COUNT(*) AS c FROM annotation_jobs WHERE status IN ('queued', 'running', 'paused');"
+        )
+        return int(row["c"]) if row else 0
 
     def update(self, job: AnnotationJob) -> AnnotationJob:
         job.updated_at = utc_now_iso()
