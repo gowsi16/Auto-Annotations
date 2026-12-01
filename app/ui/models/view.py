@@ -195,7 +195,7 @@ class ModelsPage(QWidget):
             "AI Model Registry & Inference Sandbox",
             "Register YOLO, SAM2, Custom PyTorch, ONNX, and GPT Vision providers without hardcoding weights.",
         )
-        scan_btn = QPushButton("Scan models/ & GPT")
+        scan_btn = QPushButton("Scan Models and GPT")
         scan_btn.clicked.connect(self._scan_default_models)
         reg_btn = QPushButton("+ Register Model")
         reg_btn.setObjectName("PrimaryButton")

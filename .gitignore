@@ -11,3 +11,5 @@ gpt-api-key.txt
 *.pt
 *.pth
 *.onnx
+data/
+*.log

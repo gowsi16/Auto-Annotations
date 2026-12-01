@@ -35,7 +35,7 @@ def get_bootstrap_file() -> Path:
 
 
 def resolve_default_storage_root(install_dir: Path | None = None) -> Path:
-    """Choose a safe writable external storage root outside the install directory."""
+    """Choose a writable storage root for source and packaged launches."""
     env_override = os.environ.get("AUTO_ANNOTATIONS_DATA_DIR")
     if env_override:
         return Path(env_override).expanduser().resolve()
@@ -51,6 +51,9 @@ def resolve_default_storage_root(install_dir: Path | None = None) -> Path:
             pass
 
     base = (install_dir or get_install_dir()).resolve()
+    if not getattr(sys, "frozen", False):
+        return base / "data"
+
     sibling_data = base.parent / "Auto-Annotations-Data"
     try:
         sibling_data.mkdir(parents=True, exist_ok=True)

@@ -87,12 +87,18 @@ class ReferenceStudioPage(QWidget):
         # ── Top Progress & Workflow Selector Strip ───────────────────────────────
         top_card = QFrame()
         top_card.setObjectName("Card")
-        top_row = QHBoxLayout(top_card)
-        top_row.setContentsMargins(12, 8, 12, 8)
-        top_row.setSpacing(10)
+        top_layout = QVBoxLayout(top_card)
+        top_layout.setContentsMargins(12, 8, 12, 8)
+        top_layout.setSpacing(6)
+        dataset_row = QHBoxLayout()
+        workflow_row = QHBoxLayout()
+        for row in (dataset_row, workflow_row):
+            row.setSpacing(10)
+            top_layout.addLayout(row)
 
         self.dataset_combo = QComboBox()
         self.dataset_combo.setMinimumWidth(190)
+        self.dataset_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.dataset_combo.currentIndexChanged.connect(self._on_dataset_changed)
 
         self.btn_import_imgs = QPushButton("+ Import Images")
@@ -112,7 +118,7 @@ class ReferenceStudioPage(QWidget):
 
         self.workflow_combo = QComboBox()
         self.workflow_combo.addItem("Train / Fine-tune from Reference GT", WorkflowMode.TRAIN_FROM_REFERENCE.value)
-        self.workflow_combo.addItem("Use Existing Pretrained Model (No Training)", WorkflowMode.PRETRAINED_ONLY.value)
+        self.workflow_combo.addItem("Use Pretrained Model (No Training)", WorkflowMode.PRETRAINED_ONLY.value)
         self.workflow_combo.addItem("Use Existing Custom Model", WorkflowMode.CUSTOM_MODEL.value)
         self.workflow_combo.currentIndexChanged.connect(self._on_workflow_mode_changed)
 
@@ -120,21 +126,22 @@ class ReferenceStudioPage(QWidget):
         self.btn_proceed.setObjectName("PrimaryButton")
         self.btn_proceed.clicked.connect(self._proceed_next_workflow)
 
-        top_row.addWidget(QLabel("Dataset:"))
-        top_row.addWidget(self.dataset_combo)
-        top_row.addWidget(self.btn_import_imgs)
-        top_row.addWidget(QLabel("Ref Target:"))
-        top_row.addWidget(self.target_spin)
-        top_row.addWidget(self.btn_auto_select)
-        top_row.addWidget(self.progress_bar, stretch=1)
-        top_row.addWidget(QLabel("Next Step:"))
-        top_row.addWidget(self.workflow_combo)
-        top_row.addWidget(self.btn_proceed)
+        dataset_row.addWidget(QLabel("Dataset:"))
+        dataset_row.addWidget(self.dataset_combo, stretch=1)
+        dataset_row.addWidget(self.btn_import_imgs)
+        dataset_row.addWidget(QLabel("Ref Target:"))
+        dataset_row.addWidget(self.target_spin)
+        dataset_row.addWidget(self.btn_auto_select)
+        workflow_row.addWidget(QLabel("Next Step:"))
+        workflow_row.addWidget(self.workflow_combo)
+        workflow_row.addWidget(self.btn_proceed)
+        workflow_row.addWidget(self.progress_bar, stretch=1)
         root.addWidget(top_card)
 
         # ── Canvas Drawing Toolbar ───────────────────────────────────────────────
         toolbar = QFrame()
         toolbar.setObjectName("Card")
+        toolbar.setStyleSheet("QPushButton { padding-left: 9px; padding-right: 9px; }")
         tb = QHBoxLayout(toolbar)
         tb.setContentsMargins(10, 6, 10, 6)
         tb.setSpacing(6)
@@ -162,9 +169,7 @@ class ReferenceStudioPage(QWidget):
         self.btn_redo.setEnabled(False)
 
         btn_zoom_out = QPushButton("-")
-        btn_zoom_out.setFixedWidth(30)
         btn_zoom_in = QPushButton("+")
-        btn_zoom_in.setFixedWidth(30)
         btn_fit = QPushButton("Fit")
 
         self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
@@ -191,6 +196,8 @@ class ReferenceStudioPage(QWidget):
         tb.addWidget(self.chk_labels)
         tb.addStretch(1)
         root.addWidget(toolbar)
+        for button in (self.btn_mode_select, self.btn_mode_bbox, self.btn_mode_poly):
+            button.setMinimumWidth(button.sizeHint().width())
 
         # ── 3-Pane Splitter ──────────────────────────────────────────────────────
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -254,9 +261,11 @@ class ReferenceStudioPage(QWidget):
 
         info_strip = QHBoxLayout()
         self.image_info_lbl = QLabel("Select or mark reference images to begin")
+        self.image_info_lbl.setWordWrap(True)
         self.image_info_lbl.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 12px;")
         self.coord_lbl = QLabel("Cursor: (0, 0)")
         self.coord_lbl.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px;")
+        self.coord_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         info_strip.addWidget(self.image_info_lbl, stretch=1)
         info_strip.addWidget(self.coord_lbl)
 

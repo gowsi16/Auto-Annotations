@@ -184,6 +184,7 @@ class ReferencePredictionPage(QWidget):
         status_row = QHBoxLayout(status_card)
         status_row.setContentsMargins(12, 8, 12, 8)
         self.gpt_status_lbl = QLabel("GPT API: Checking...")
+        self.gpt_status_lbl.setWordWrap(True)
         self.ref_count_lbl = QLabel("Reference Images: 0 | Target Images: 0")
         self.ref_count_lbl.setStyleSheet(f"color: {COLORS['cyan']}; font-weight: 600; background: transparent;")
         self.cache_status_lbl = QLabel("Reference Cache: Not Analyzed")

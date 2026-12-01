@@ -83,6 +83,7 @@ class AnnotationStudioPage(QWidget):
         # Top Studio Toolbar
         toolbar = QFrame()
         toolbar.setObjectName("Card")
+        toolbar.setStyleSheet("QPushButton { padding-left: 9px; padding-right: 9px; }")
         tb = QHBoxLayout(toolbar)
         tb.setContentsMargins(10, 6, 10, 6)
         tb.setSpacing(6)
@@ -114,9 +115,7 @@ class AnnotationStudioPage(QWidget):
         self.btn_redo.setEnabled(False)
 
         btn_zoom_out = QPushButton("-")
-        btn_zoom_out.setFixedWidth(30)
         btn_zoom_in = QPushButton("+")
-        btn_zoom_in.setFixedWidth(30)
         btn_fit = QPushButton("Fit")
 
         self.chk_labels = QCheckBox("Labels")
@@ -150,6 +149,8 @@ class AnnotationStudioPage(QWidget):
         tb.addWidget(self.chk_rejected)
         tb.addStretch(1)
         root.addWidget(toolbar)
+        for button in (self.btn_mode_select, self.btn_mode_bbox, self.btn_mode_poly, self.btn_mode_sam):
+            button.setMinimumWidth(button.sizeHint().width())
 
         # 3-Pane Splitter: Queue | Canvas | Inspector & Review Actions
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -211,6 +212,7 @@ class AnnotationStudioPage(QWidget):
 
         info_strip = QHBoxLayout()
         self.image_info_lbl = QLabel("No image loaded")
+        self.image_info_lbl.setWordWrap(True)
         self.image_info_lbl.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 12px;")
         self.coord_lbl = QLabel("Cursor: (0, 0)")
         self.coord_lbl.setStyleSheet(f"color: {COLORS['text_muted']}; font-size: 12px;")

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QPushButton,
+    QScrollArea,
     QStackedWidget,
     QStatusBar,
     QVBoxLayout,
@@ -178,7 +179,18 @@ class MainWindow(QMainWindow):
             "settings": SettingsPage(self.ctx),
         }
         for key, _label, _icon in NAV_ITEMS:
-            self.stack.addWidget(self._pages[key])
+            page = self._pages[key]
+            if key != "settings":
+                content = QWidget()
+                content.setLayout(page.layout())
+                scroll = QScrollArea()
+                scroll.setFrameShape(QFrame.Shape.NoFrame)
+                scroll.setWidgetResizable(True)
+                scroll.setWidget(content)
+                viewport_layout = QVBoxLayout(page)
+                viewport_layout.setContentsMargins(0, 0, 0, 0)
+                viewport_layout.addWidget(scroll)
+            self.stack.addWidget(page)
 
     def _launch_and_open_job(self, job_id: str) -> None:
         self.navigate_to("jobs")

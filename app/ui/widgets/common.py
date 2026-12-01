@@ -43,8 +43,8 @@ class PageHeader(QWidget):
 
     def __init__(self, title: str, subtitle: str = "", parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 8)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 8)
 
         text_col = QVBoxLayout()
         text_col.setSpacing(2)
@@ -52,6 +52,7 @@ class PageHeader(QWidget):
         self.title_lbl.setObjectName("TitleLabel")
         self.sub_lbl = QLabel(subtitle)
         self.sub_lbl.setObjectName("SubtitleLabel")
+        self.sub_lbl.setWordWrap(True)
         text_col.addWidget(self.title_lbl)
         text_col.addWidget(self.sub_lbl)
 
@@ -59,5 +60,5 @@ class PageHeader(QWidget):
         self.actions_layout.setSpacing(8)
         self.actions_layout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
-        row.addLayout(text_col, stretch=1)
-        row.addLayout(self.actions_layout)
+        layout.addLayout(text_col)
+        layout.addLayout(self.actions_layout)

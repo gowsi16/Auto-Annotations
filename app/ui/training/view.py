@@ -115,6 +115,7 @@ class TrainingPage(QWidget):
 
         self.chk_ref_gt_only = QCheckBox("Train strictly on Verified Reference Ground Truth images only")
         notice = QLabel("Trust Guard: Only Approved, Corrected, Manual, and Verified Ground Truth annotations enter training datasets.")
+        notice.setWordWrap(True)
         notice.setStyleSheet(f"color: {COLORS['emerald']}; font-size: 12px;")
 
         btn_row = QHBoxLayout()
