@@ -1,0 +1,15 @@
+{
+  "app_name": "AUTO-ANNOTATIONS",
+  "version": "1.0.0",
+  "default_device": "auto",
+  "max_ram_usage_mb": 4096,
+  "unload_model_after_job": true,
+  "thumbnail_max_px": 320,
+  "pixmap_cache_mb": 128,
+  "default_batch_size": 8,
+  "default_confidence_threshold": 0.25,
+  "default_iou_threshold": 0.45,
+  "default_duplicate_iou_threshold": 0.85,
+  "auto_save_review": true,
+  "theme": "dark_industrial"
+}

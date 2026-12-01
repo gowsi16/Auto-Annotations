@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+.pytest_cache/
+build/
+dist/
+gpt-api-key.txt
+.env
+.env.*
+*.sqlite3*
+*.zip
+*.pt
+*.pth
+*.onnx

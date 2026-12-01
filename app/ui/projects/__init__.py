@@ -1,0 +1,1 @@
+"""Projects management UI page."""

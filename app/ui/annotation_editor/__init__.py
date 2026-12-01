@@ -1,0 +1,1 @@
+"""Annotation Studio UI page."""
