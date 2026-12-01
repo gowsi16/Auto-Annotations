@@ -84,21 +84,21 @@ class AnnotationStudioPage(QWidget):
         # Top Studio Toolbar
         toolbar = QFrame()
         toolbar.setObjectName("Card")
-        toolbar.setStyleSheet("QPushButton { padding-left: 9px; padding-right: 9px; }")
+        toolbar.setStyleSheet("QPushButton { padding: 5px 8px; }")
         tb = QHBoxLayout(toolbar)
-        tb.setContentsMargins(10, 6, 10, 6)
-        tb.setSpacing(6)
+        tb.setContentsMargins(8, 6, 8, 6)
+        tb.setSpacing(5)
 
-        self.btn_mode_select = QPushButton("Select / Edit")
+        self.btn_mode_select = QPushButton("Select")
         self.btn_mode_select.setCheckable(True)
         self.btn_mode_select.setChecked(True)
         self.btn_mode_select.clicked.connect(lambda: self._set_canvas_mode(CanvasMode.SELECT))
 
-        self.btn_mode_bbox = QPushButton("+ Draw BBox")
+        self.btn_mode_bbox = QPushButton("+ BBox")
         self.btn_mode_bbox.setCheckable(True)
         self.btn_mode_bbox.clicked.connect(lambda: self._set_canvas_mode(CanvasMode.DRAW_BBOX))
 
-        self.btn_mode_poly = QPushButton("+ Draw Polygon")
+        self.btn_mode_poly = QPushButton("+ Polygon")
         self.btn_mode_poly.setCheckable(True)
         self.btn_mode_poly.clicked.connect(lambda: self._set_canvas_mode(CanvasMode.DRAW_POLYGON))
 
@@ -123,7 +123,7 @@ class AnnotationStudioPage(QWidget):
         self.chk_labels.setChecked(True)
         self.chk_conf = QCheckBox("Conf")
         self.chk_conf.setChecked(True)
-        self.chk_rejected = QCheckBox("Show Rejected")
+        self.chk_rejected = QCheckBox("Rejected")
         self.chk_rejected.setChecked(True)
 
         self.opacity_slider = QSlider(Qt.Orientation.Horizontal)

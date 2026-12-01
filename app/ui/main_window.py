@@ -47,7 +47,7 @@ NAV_ITEMS: tuple[tuple[str, str, str], ...] = (
     ("projects", "Projects", "projects"),
     ("upload_dataset", "Upload Dataset", "upload_dataset"),
     ("auto_annotate", "Auto Annotate", "auto_annotate"),
-    ("review_edit", "Review & Edit", "review_edit"),
+    ("review_edit", "Review && Edit", "review_edit"),
     ("training", "Training", "training"),
     ("export_dataset", "Export Dataset", "export_dataset"),
     ("advanced_settings", "Advanced Settings", "advanced_settings"),
@@ -56,7 +56,7 @@ NAV_ITEMS: tuple[tuple[str, str, str], ...] = (
 ADVANCED_ITEMS: tuple[tuple[str, str], ...] = (
     ("models", "Model Registry"),
     ("pipelines", "Pipeline Builder"),
-    ("settings_providers", "GPT & Vision Providers"),
+    ("settings_providers", "GPT && Vision Providers"),
     ("reference", "Reference Management"),
     ("ref_predict", "Inference Configuration"),
     ("datasets", "Dataset Management"),

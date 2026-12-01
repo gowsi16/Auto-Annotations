@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -63,7 +64,8 @@ class DashboardPage(QWidget):
         self.btn_quick_new_project.setObjectName("PrimaryButton")
         self.btn_quick_new_project.clicked.connect(lambda: self.navigate_cb("projects"))
 
-        self.btn_quick_upload = QPushButton("↑ Upload Dataset (Reference & Target)")
+        self.btn_quick_upload = QPushButton("↑ Upload Dataset")
+        self.btn_quick_upload.setToolTip("Upload Annotated Reference Dataset & Unannotated Target Dataset")
         self.btn_quick_upload.setObjectName("QuickActionButton")
         self.btn_quick_upload.clicked.connect(lambda: self.navigate_cb("upload_dataset"))
 
@@ -110,13 +112,18 @@ class DashboardPage(QWidget):
         # Hardware Banner
         hw_frame = QFrame()
         hw_frame.setObjectName("Card")
-        hw_row = QHBoxLayout(hw_frame)
+        hw_row = QVBoxLayout(hw_frame)
         hw_row.setContentsMargins(14, 10, 14, 10)
+        hw_row.setSpacing(4)
         self.hw_label = QLabel("System Telemetry: loading...")
+        self.hw_label.setWordWrap(True)
+        self.hw_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.hw_label.setStyleSheet(f"color: {COLORS['text_secondary']}; background: transparent;")
         self.storage_label = QLabel("")
+        self.storage_label.setWordWrap(True)
+        self.storage_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.storage_label.setStyleSheet(f"color: {COLORS['text_muted']}; background: transparent;")
-        hw_row.addWidget(self.hw_label, stretch=1)
+        hw_row.addWidget(self.hw_label)
         hw_row.addWidget(self.storage_label)
         root.addWidget(hw_frame)
 

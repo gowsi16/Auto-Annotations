@@ -101,7 +101,7 @@ class AutoAnnotatePage(QWidget):
         )
         self.btn_save_pipeline = QPushButton("Save Config as Pipeline")
         self.btn_save_pipeline.clicked.connect(self._save_as_pipeline)
-        self.btn_open_review = QPushButton("Open Review & Edit →")
+        self.btn_open_review = QPushButton("Open Review && Edit →")
         self.btn_open_review.clicked.connect(lambda: self._go("review_edit"))
         header.actions_layout.addWidget(self.btn_save_pipeline)
         header.actions_layout.addWidget(self.btn_open_review)
@@ -363,9 +363,15 @@ class AutoAnnotatePage(QWidget):
 
         self.jobs_table = QTableWidget(0, 7)
         self.jobs_table.setHorizontalHeaderLabels(
-            ["Job ID", "Task", "Status", "Done / Total", "Failed", "Anns", "Created"]
+            ["Job ID", "Method / Task", "Status", "Done", "Failed", "Anns", "Created"]
         )
-        self.jobs_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.jobs_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.jobs_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.jobs_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.jobs_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.jobs_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self.jobs_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        self.jobs_table.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
         self.jobs_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.jobs_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.jobs_table.verticalHeader().setVisible(False)

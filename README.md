@@ -1,15 +1,27 @@
-# AUTO-ANNOTATIONS — Universal AI-Powered Annotation Platform
+# AUTO-ANNOTATIONS v2.0 — Universal AI-Powered Annotation Platform
 
-A production-grade, modular Windows desktop application built with Python 3.12, PySide6, SQLite, OpenCV, PyTorch, Ultralytics, ONNX Runtime, and SAM2/MobileSAM for semi-automatic computer vision annotation, human review, dataset validation, multi-format export, and training preparation.
+A modular desktop application built with Python 3.12, PySide6, SQLite, OpenCV, PyTorch, Ultralytics YOLO, SAM2/MobileSAM, OpenAI GPT Vision, and Google Gemini Vision for unified two-dataset AI auto-annotation, human review, multi-format export, and YOLO training preparation.
+
+## Screenshots
+
+### Home Workspace & Two-Dataset Upload
+![Home Dashboard](docs/images/01_home_dashboard.png)
+![Upload Dataset — Reference & Target](docs/images/02_upload_dataset.png)
+
+### Unified Auto Annotate, Review & Edit & Advanced Settings
+![Auto Annotate Workspace](docs/images/03_auto_annotate.png)
+![Review & Edit Studio](docs/images/04_review_edit.png)
+![Advanced Settings Hub](docs/images/05_advanced_settings.png)
 
 ## Key Features
 
+- **Streamlined v2.0 Workspace**: 7 primary sections (`Home`, `Projects`, `Upload Dataset`, `Auto Annotate`, `Review & Edit`, `Training`, `Export Dataset`) plus a dedicated `Advanced Settings` sub-hub (`Model Registry`, `Pipeline Builder`, `GPT & Vision Providers`, `Reference Management`, `Inference Configuration`, `Dataset Management`, `Training Configuration`, `Job Recovery`, `Application Settings`).
+- **Two Independent Dataset Roles**: Separates `Annotated Dataset — Reference Images` (ground-truth guides reused across jobs without modification) from `Unannotated Dataset — Target Images` (folders, individual files, ZIPs, MP4 video frames, and quality inspection).
 - **Project-Scoped & Universal**: Independent task, class taxonomy, confidence thresholds, post-processing, refinement, review, and export configs per project (zero hardcoded classes or paths).
-- **Multi-Framework Model Adapters**: Ultralytics YOLO Detection, YOLO Segmentation, Custom PyTorch/TorchScript, ONNX Runtime (Detection/Segmentation/Classification/OBB), SAM2 (`sam2.1_hiera_tiny`/`small`), MobileSAM, and OpenAI **GPT Vision** (`gpt-6-luna` default via official OpenAI Responses API) + **GPT + SAM2** candidate-box-to-mask refinement, with single-active-model memory management for 8 GB RAM laptops.
-- **Secure API Configuration & Cost Controls**: Windows Credential Manager (`keyring`) secret storage, API key sanitization across logs/errors, pre-batch confirmation notices, honest pricing status, SQLite API token ledger (`api_usage_logs`), and mid-batch cancellation/resume without duplicate calls.
-- **Interactive Human Review Studio**: `QGraphicsView` canvas with bounding box & polygon tools, vertex editing, mask overlays, clear AI vs. Human status styles, undo/redo, review queues, auto-save, and audit history.
-- **Resilient Batch Automation**: Two-pass low-RAM batch pipeline with class-specific thresholds, NMS, duplicate removal, SQLite item-level checkpointing for Pause/Resume/Cancel/Crash Recovery, and JSON processing reports.
-- **Non-Destructive Data & Export Engine**: Imports images, `.mp4` videos, ZIP archives, and YOLO datasets without modifying originals; runs quality inspection; splits train/val/test sets; exports YOLO Detection, YOLO Segmentation, COCO JSON, and Pascal VOC XML; prepares augmented YOLO training sets and tracks experiments.
+- **Multi-Framework Model Adapters**: Ultralytics YOLO Detection, YOLO Segmentation, YOLO + SAM, OpenAI **GPT Vision** (`gpt-6-luna`), Google **Gemini Vision** (`gemini-3.8-flash`), **GPT / Gemini + YOLO + SAM**, Custom PyTorch/TorchScript, ONNX Runtime, SAM2 (`sam2.1_hiera_tiny`/`small`), and MobileSAM with single-active-model memory management.
+- **Secure API Configuration & Cost Controls**: Windows Credential Manager (`keyring`) & key-file secret loading, API key sanitization across logs/errors, pre-batch confirmation notices, SQLite API token ledger (`api_usage_logs`), and mid-batch cancellation/resume without duplicate calls.
+- **Interactive Review & Edit Studio**: `QGraphicsView` canvas with bounding box & polygon tools, vertex editing, mask overlays, clear Reference GT / AI Prediction / Human-Corrected / Verified status badges, undo/redo, review queues, auto-save, and audit history.
+- **Resilient Batch Automation & Export**: Checkpointed batch pipeline with class-specific thresholds, NMS, duplicate removal, Pause/Resume/Cancel/Crash Recovery, YOLO training/validation/active learning, and multi-format export (YOLO Detection, YOLO Segmentation, COCO JSON, Pascal VOC XML).
 
 ## Installation & Launch (Development)
 
