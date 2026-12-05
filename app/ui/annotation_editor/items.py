@@ -23,7 +23,7 @@ from app.database.models import AnnotationRecord
 
 STATUS_TAG: dict[str, str] = {
     ReviewStatus.AI_GENERATED.value: "AI",
-    ReviewStatus.PENDING_REVIEW.value: "GPT?",
+    ReviewStatus.PENDING_REVIEW.value: "AI?",
     ReviewStatus.APPROVED.value: "OK",
     ReviewStatus.CORRECTED.value: "EDIT",
     ReviewStatus.REJECTED.value: "REJ",

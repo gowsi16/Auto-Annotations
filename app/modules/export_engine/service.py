@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
 from datetime import datetime
 import json
 from pathlib import Path
@@ -10,7 +11,7 @@ import random
 from typing import Any
 import zipfile
 
-from app.core.annotation_types import DatasetSplit, ReviewStatus
+from app.core.annotation_types import DatasetSplit, ReviewStatus, new_uuid
 from app.core.config import AppConfig
 from app.core.exceptions import ExportError, ValidationError
 from app.core.logging_config import get_logger
@@ -34,13 +35,46 @@ from app.formats import (
     YoloSegmentationFormatAdapter,
 )
 from app.utils.file_utils import atomic_write_text
+from app.formats.coco import CocoDetectionFormatAdapter, CocoSegmentationFormatAdapter
+from app.modules.dataset_inspector.grouping import image_groups
+from app.modules.dataset_inspector.service import _validate_annotation_geometry
 
 logger = get_logger("modules.export_engine")
+
+
+def _grouped_export_split(images, ratios):
+    if any(value < 0 for value in ratios) or abs(sum(ratios) - 1) > 0.02:
+        raise ValidationError("Train, validation, and test ratios must sum to 1.0.")
+    splits = ("train", "val", "test")
+    groups = image_groups(images)
+    assignments = {}
+    counts = dict.fromkeys(splits, 0)
+    by_id = {image.id: image for image in images}
+    unassigned = []
+    for group in groups:
+        assigned = {by_id[key].split for key in group} - {"unassigned"}
+        if len(assigned) > 1:
+            raise ValidationError("Related images appear in multiple export splits.")
+        if not assigned:
+            unassigned.append(group)
+            continue
+        split = assigned.pop()
+        assignments.update(dict.fromkeys(group, split))
+        counts[split] += len(group)
+    random.Random(42).shuffle(unassigned)
+    for group in unassigned:
+        split, _ = max(((split, ratio * len(images) - counts[split])
+                        for split, ratio in zip(splits, ratios) if ratio > 0), key=lambda item: item[1])
+        assignments.update(dict.fromkeys(group, split))
+        counts[split] += len(group)
+    return [replace(image, split=assignments[image.id]) for image in images]
 
 FORMAT_ADAPTERS: dict[str, type[BaseFormatAdapter]] = {
     "yolo_detection": YoloDetectionFormatAdapter,
     "yolo_segmentation": YoloSegmentationFormatAdapter,
     "coco_json": CocoFormatAdapter,
+    "coco_detection": CocoDetectionFormatAdapter,
+    "coco_segmentation": CocoSegmentationFormatAdapter,
     "pascal_voc_xml": PascalVocFormatAdapter,
 }
 
@@ -129,7 +163,7 @@ class ExportEngine:
 
         project = self.project_repo.get(project_id)
         dataset = self.dataset_repo.get(dataset_id)
-        if project is None or dataset is None:
+        if project is None or dataset is None or dataset.project_id != project_id:
             raise ExportError("Project or dataset not found.")
 
         classes = self.cls_repo.list_by_project(project_id, active_only=True)
@@ -139,7 +173,9 @@ class ExportEngine:
         if not images:
             raise ExportError("Cannot export an empty dataset.")
 
-        if auto_split_if_unassigned and all(im.split == DatasetSplit.UNASSIGNED.value for im in images if not im.is_corrupt):
+        if strict_types and auto_split_if_unassigned:
+            images = _grouped_export_split(images, split_ratios)
+        elif auto_split_if_unassigned and all(im.split == DatasetSplit.UNASSIGNED.value for im in images if not im.is_corrupt):
             self.apply_dataset_split(dataset_id, *split_ratios, overwrite_existing=False)
             images = self.image_repo.list_by_dataset(dataset_id)
             if image_ids is not None:
@@ -154,6 +190,11 @@ class ExportEngine:
                 ReviewStatus.VERIFIED_GROUND_TRUTH.value,
             ]
         )
+        if strict_types:
+            split_by_id = {im.id: im.split for im in images}
+            for group in image_groups(images):
+                if len({split_by_id[key] for key in group} - {"unassigned"}) > 1:
+                    raise ValidationError("Related images appear in multiple export splits.")
 
         anns_by_img: dict[str, list[AnnotationRecord]] = defaultdict(list)
         excluded_untrusted = 0
@@ -163,6 +204,10 @@ class ExportEngine:
                     excluded_untrusted += 1
                     continue
                 if ann.review_status in allowed_statuses:
+                    if strict_types and (
+                        errors := _validate_annotation_geometry(ann.bbox, ann.polygon, im.width, im.height)
+                    ):
+                        raise ValidationError(f"{im.file_name} / {ann.id}: {errors}")
                     anns_by_img[im.id].append(ann)
                 else:
                     excluded_untrusted += 1
@@ -171,7 +216,7 @@ class ExportEngine:
         target_dir = (
             Path(output_dir).expanduser().resolve()
             if output_dir is not None
-            else (self.app_config.exports_dir / f"{project.name}_{format_name}_{stamp}")
+            else (self.app_config.exports_dir / f"{project.name}_{format_name}_{stamp}_{new_uuid()[:8]}")
         )
         target_dir.mkdir(parents=True, exist_ok=True)
 
@@ -186,6 +231,8 @@ class ExportEngine:
         )
         adapter = adapter_cls()
         report = adapter.export_dataset(ctx)
+        if strict_types and (report.errors or report.skipped_annotations or report.exported_images != len(images)):
+            raise ExportError(f"Export omitted data: {report.errors or report.warnings}")
         report_dict = report.to_dict()
         report_dict["excluded_untrusted_or_rejected_annotations"] = excluded_untrusted
         report_dict["trusted_statuses"] = sorted(allowed_statuses)

@@ -32,6 +32,7 @@ class YoloDetectionFormatAdapter(BaseFormatAdapter):
         split_counts: Counter[str] = Counter()
         class_counts: Counter[str] = Counter()
         seen_splits: set[str] = set()
+        stems_by_split: dict[str, set[str]] = {}
 
         for im in ctx.images:
             src_img = Path(im.file_path)
@@ -48,7 +49,9 @@ class YoloDetectionFormatAdapter(BaseFormatAdapter):
             img_dir.mkdir(parents=True, exist_ok=True)
             lbl_dir.mkdir(parents=True, exist_ok=True)
 
-            out_img_name = _unique_stem_name(img_dir, src_img.name, im.id[:6])
+            if split not in stems_by_split:
+                stems_by_split[split] = {item.stem.casefold() for item in img_dir.iterdir()}
+            out_img_name = _unique_stem_name(img_dir, src_img.name, im.id[:6], stems_by_split[split])
             dst_img = img_dir / out_img_name
             shutil.copy2(src_img, dst_img)
 
@@ -120,9 +123,18 @@ class YoloDetectionFormatAdapter(BaseFormatAdapter):
         return report
 
 
-def _unique_stem_name(target_dir: Path, file_name: str, suffix_hint: str) -> str:
-    candidate = target_dir / file_name
-    if not candidate.exists():
-        return file_name
+def _unique_stem_name(target_dir: Path, file_name: str, suffix_hint: str, existing=None) -> str:
     p = Path(file_name)
-    return f"{p.stem}_{suffix_hint}{p.suffix}"
+    if existing is None:
+        existing = {item.stem.casefold() for item in target_dir.iterdir()}
+    if p.stem.casefold() not in existing:
+        existing.add(p.stem.casefold())
+        return file_name
+    stem = f"{p.stem}_{suffix_hint}"
+    candidate = stem
+    number = 1
+    while candidate.casefold() in existing:
+        number += 1
+        candidate = f"{stem}_{number}"
+    existing.add(candidate.casefold())
+    return f"{candidate}{p.suffix}"

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
+from sqlite3 import Connection
 
 from app.core.annotation_types import utc_now_iso
 from app.database.connection import DatabaseManager
@@ -19,10 +21,10 @@ class AnnotationRepository:
         self.bulk_insert([annotation])
         return annotation
 
-    def bulk_insert(self, annotations: list[AnnotationRecord]) -> None:
+    def bulk_insert(self, annotations: list[AnnotationRecord], connection: Connection | None = None) -> None:
         if not annotations:
             return
-        with self.db.transaction() as conn:
+        with (self.db.transaction() if connection is None else nullcontext(connection)) as conn:
             conn.executemany(
                 """
                 INSERT INTO annotations (
@@ -63,6 +65,38 @@ class AnnotationRepository:
                     for a in annotations
                 ],
             )
+
+    def replace_ai_predictions(self, image_id, annotations, *, replace_unreviewed):
+        """Persist a prediction batch and image status atomically, preserving review decisions."""
+        now = utc_now_iso()
+        with self.db.transaction() as conn:
+            image = conn.execute(
+                "SELECT annotation_status,is_verified_ground_truth FROM images WHERE id=?", (image_id,)
+            ).fetchone()
+            if image is None or image["is_verified_ground_truth"] or image["annotation_status"] in {"approved", "rejected"}:
+                return False
+            if replace_unreviewed:
+                conn.execute(
+                    """UPDATE annotations SET is_deleted=1, updated_at=? WHERE image_id=?
+                       AND is_deleted=0 AND source='ai' AND review_status IN ('pending_review','ai_generated')""",
+                    (now, image_id),
+                )
+            self.bulk_insert(annotations, connection=conn)
+            decisions = {row[0] for row in conn.execute(
+                "SELECT DISTINCT review_status FROM annotations WHERE image_id=? AND is_deleted=0", (image_id,)
+            )}
+            pending = decisions.intersection({"pending_review", "ai_generated"})
+            if pending:
+                status = "in_review" if decisions - pending else "ai_pending"
+            elif decisions:
+                status = "rejected" if decisions == {"rejected"} else "approved"
+            else:
+                status = "empty"
+            conn.execute(
+                "UPDATE images SET annotation_status=?, error_message='', updated_at=? WHERE id=?",
+                (status, now, image_id),
+            )
+            return True
 
     def get(self, annotation_id: str) -> AnnotationRecord | None:
         row = self.db.query_one("SELECT * FROM annotations WHERE id = ?;", (annotation_id,))

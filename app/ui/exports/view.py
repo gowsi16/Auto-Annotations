@@ -237,6 +237,7 @@ class ExportsPage(QWidget):
             output_dir=out_dir,
             trusted_statuses=statuses,
             create_zip=self.chk_zip.isChecked(),
+            strict_types=fmt in {"coco_detection", "coco_segmentation", "yolo_detection", "yolo_segmentation"},
             allow_box_to_poly_fallback=self.chk_box_poly.isChecked(),
             split_ratios=ratios,
         )

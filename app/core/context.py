@@ -18,21 +18,19 @@ from app.modules.class_manager.service import ClassManager
 from app.modules.dataset_inspector.service import DatasetInspector
 from app.modules.dataset_manager.service import DatasetManager
 from app.modules.export_engine.service import ExportEngine
-from app.modules.gemini_vision.gemini_settings import (
-    GeminiSettingsManager,
-    resolve_default_gemini_key_file,
-)
 from app.modules.gpt_vision.combined_predictor import CombinedPredictionEngine
 from app.modules.gpt_vision.gpt_cost_tracker import GptCostTracker
-from app.modules.gpt_vision.gpt_settings import GptSettingsManager, resolve_default_api_key_file
 from app.modules.hardware_manager.hardware_service import HardwareManager
 from app.modules.inference_engine.service import InferenceEngine
 from app.modules.model_registry.service import ModelRegistry
+from app.modules.gpt_vision.gpt_settings import GptSettingsManager
+from app.modules.ollama_vision.ollama_settings import OllamaSettingsManager
 from app.modules.project_manager.service import ProjectManager
 from app.modules.reference_engine.service import ReferenceAnnotationEngine
 from app.modules.refinement_engine.service import RefinementEngine
 from app.modules.review_engine.service import ReviewEngine
 from app.modules.training_engine.service import TrainingEngine
+from app.modules.training_engine.pipeline import LearningPipeline
 
 
 class AppStateSignals(QObject):
@@ -66,15 +64,9 @@ class AppContext:
         self.migrator = MigrationRunner(self.db)
         self.migrator.apply_pending()
 
-        eff_key_file = api_key_file if api_key_file is not None else (resolve_default_api_key_file() if persist_bootstrap else None)
-        eff_gem_file = (
-            gemini_api_key_file
-            if gemini_api_key_file is not None
-            else (resolve_default_gemini_key_file() if persist_bootstrap else None)
-        )
         self.settings_repo = SettingsRepository(self.db)
-        self.gpt_settings_manager = GptSettingsManager(self.settings_repo, api_key_file=eff_key_file)
-        self.gemini_settings_manager = GeminiSettingsManager(self.settings_repo, api_key_file=eff_gem_file)
+        self.gpt_settings_manager = GptSettingsManager(self.settings_repo)
+        self.ollama_settings_manager = OllamaSettingsManager(self.settings_repo)
         self.gpt_cost_tracker = GptCostTracker(self.db)
 
         self.hardware_manager = HardwareManager()
@@ -98,7 +90,7 @@ class AppContext:
             self.config,
             self.model_registry,
             gpt_settings_manager=self.gpt_settings_manager,
-            gemini_settings_manager=self.gemini_settings_manager,
+            ollama_settings_manager=self.ollama_settings_manager,
         )
         self.refinement_engine = RefinementEngine(self.config, self.model_registry)
         self.review_engine = ReviewEngine(self.db)
@@ -126,7 +118,7 @@ class AppContext:
             reference_engine=self.reference_engine,
             settings_manager=self.gpt_settings_manager,
             cost_tracker=self.gpt_cost_tracker,
-            gemini_settings_manager=self.gemini_settings_manager,
+            ollama_settings_manager=self.ollama_settings_manager,
         )
         self.training_engine = TrainingEngine(
             self.db,
@@ -134,6 +126,7 @@ class AppContext:
             self.export_engine,
             self.annotation_engine,
         )
+        self.learning_pipeline = LearningPipeline(self)
 
         if auto_discover_models:
             self.discover_default_models()
@@ -160,14 +153,12 @@ class AppContext:
         self.active_dataset_id = targets[0].id if targets else datasets[0].id
 
     def discover_default_models(self) -> None:
-        """Register local bundled weights in `models/` and the GPT/Gemini Vision API providers."""
+        """Register local bundled weights in `models/` and the local Qwen provider."""
         models_dir = get_install_dir() / "models"
         if models_dir.exists():
             self.model_registry.discover_local_models(models_dir)
-        gpt_cfg = self.gpt_settings_manager.load()
-        self.model_registry.register_gpt_vision_provider(model_id=gpt_cfg.model_id)
-        gem_cfg = self.gemini_settings_manager.load()
-        self.model_registry.register_gemini_vision_provider(model_id=gem_cfg.model_id)
+        ollama_cfg = self.ollama_settings_manager.load()
+        self.model_registry.register_ollama_vision_provider(model_id=ollama_cfg.model_id)
 
     def set_active_project(self, project_id: str | None) -> None:
         if project_id == self.active_project_id:

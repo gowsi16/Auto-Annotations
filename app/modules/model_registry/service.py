@@ -11,12 +11,15 @@ from app.core.logging_config import get_logger
 from app.database.connection import DatabaseManager
 from app.database.models import ModelRecord
 from app.database.repositories import ModelRepository
-from app.modules.gemini_vision.gemini_settings import DEFAULT_GEMINI_MODEL_ID
-from app.modules.gpt_vision.gpt_settings import DEFAULT_GPT_MODEL_ID
 from app.modules.model_adapters.base import AdapterType
 from app.modules.model_adapters.factory import ModelAdapterFactory, inspect_weights_file
+from app.modules.ollama_vision.ollama_settings import DEFAULT_OLLAMA_MODEL_ID
 
 logger = get_logger("modules.model_registry")
+
+_API_PROVIDER_SPECS: dict[str, tuple[str, str, str, str]] = {
+    AdapterType.OLLAMA_VISION.value: ("ollama", DEFAULT_OLLAMA_MODEL_ID, "ollama-http", "local"),
+}
 
 
 class ModelRegistry:
@@ -41,16 +44,17 @@ class ModelRegistry:
             raise ModelError("Model name is required.")
 
         merged_cfg = dict(config or {})
-        is_api = adapter_type in {AdapterType.GPT_VISION.value, AdapterType.GEMINI_VISION.value} or str(weights_path).startswith("api://")
+        is_api = adapter_type in _API_PROVIDER_SPECS or str(weights_path).startswith("api://")
         if is_api:
-            eff_adapter = adapter_type or (
-                AdapterType.GEMINI_VISION.value if "gemini" in str(weights_path).lower() else AdapterType.GPT_VISION.value
-            )
+            eff_adapter = adapter_type or AdapterType.OLLAMA_VISION.value
+            prefix, default_mid, framework, device = _API_PROVIDER_SPECS[AdapterType.OLLAMA_VISION.value]
+            if eff_adapter != AdapterType.OLLAMA_VISION.value or (
+                str(weights_path).startswith("api://") and not str(weights_path).startswith("api://ollama/")
+            ):
+                raise ModelError("Only the local Qwen vision provider is supported.")
             eff_task = task_type or TaskType.DETECTION.value
-            default_mid = DEFAULT_GEMINI_MODEL_ID if eff_adapter == AdapterType.GEMINI_VISION.value else DEFAULT_GPT_MODEL_ID
             api_model_id = str(merged_cfg.get("model_id") or default_mid).strip()
             merged_cfg.setdefault("model_id", api_model_id)
-            prefix = "gemini" if eff_adapter == AdapterType.GEMINI_VISION.value else "openai"
             weights_str = str(weights_path) if str(weights_path).startswith("api://") else f"api://{prefix}/{api_model_id}"
             caps = {
                 "supported_tasks": [TaskType.DETECTION.value],
@@ -58,8 +62,8 @@ class ModelRegistry:
                 "supports_prompts": True,
                 "supports_batch": True,
                 "input_size": None,
-                "framework": "google-genai" if eff_adapter == AdapterType.GEMINI_VISION.value else "openai-responses",
-                "device": "api",
+                "framework": framework,
+                "device": device,
             }
             record = ModelRecord(
                 name=clean_name,
@@ -112,58 +116,49 @@ class ModelRegistry:
         logger.info("Registered model '%s' (%s / %s)", created.name, created.adapter_type, created.task_type)
         return created
 
-    def register_gpt_vision_provider(
+    def _ensure_api_vision_provider(
         self,
-        name: str = "GPT Vision (OpenAI)",
-        model_id: str = DEFAULT_GPT_MODEL_ID,
-        config: dict[str, Any] | None = None,
-        notes: str = "OpenAI Responses API vision object detection provider",
+        *,
+        adapter_type: str,
+        name: str,
+        model_id: str,
+        config: dict[str, Any] | None,
+        notes: str,
     ) -> ModelRecord:
-        """Ensure an OpenAI GPT Vision provider entry exists in the model registry."""
+        prefix, _def_mid, _fw, _dev = _API_PROVIDER_SPECS[adapter_type]
         for existing in self.repo.list_all():
-            if existing.adapter_type == AdapterType.GPT_VISION.value:
+            if existing.adapter_type == adapter_type:
                 if model_id and existing.config.get("model_id") != model_id:
                     existing.config["model_id"] = model_id
-                    existing.weights_path = f"api://openai/{model_id}"
+                    existing.weights_path = f"api://{prefix}/{model_id}"
                     self.repo.update(existing)
                 return existing
         merged = dict(config or {})
         merged.setdefault("model_id", model_id)
         return self.register_model(
             name=name,
-            weights_path=f"api://openai/{model_id}",
-            adapter_type=AdapterType.GPT_VISION.value,
+            weights_path=f"api://{prefix}/{model_id}",
+            adapter_type=adapter_type,
             task_type=TaskType.DETECTION.value,
             config=merged,
             notes=notes,
             probe_capabilities=False,
         )
 
-    def register_gemini_vision_provider(
+    def register_ollama_vision_provider(
         self,
-        name: str = "Gemini Vision (Google)",
-        model_id: str = DEFAULT_GEMINI_MODEL_ID,
+        name: str = "Local Qwen Vision",
+        model_id: str = DEFAULT_OLLAMA_MODEL_ID,
         config: dict[str, Any] | None = None,
-        notes: str = "Google Gemini API vision object detection provider",
+        notes: str = "Local Ollama vision-language object detection provider",
     ) -> ModelRecord:
-        """Ensure a Google Gemini Vision provider entry exists in the model registry."""
-        for existing in self.repo.list_all():
-            if existing.adapter_type == AdapterType.GEMINI_VISION.value:
-                if model_id and existing.config.get("model_id") != model_id:
-                    existing.config["model_id"] = model_id
-                    existing.weights_path = f"api://gemini/{model_id}"
-                    self.repo.update(existing)
-                return existing
-        merged = dict(config or {})
-        merged.setdefault("model_id", model_id)
-        return self.register_model(
+        """Ensure a Local Ollama Vision provider entry exists in the model registry."""
+        return self._ensure_api_vision_provider(
+            adapter_type=AdapterType.OLLAMA_VISION.value,
             name=name,
-            weights_path=f"api://gemini/{model_id}",
-            adapter_type=AdapterType.GEMINI_VISION.value,
-            task_type=TaskType.DETECTION.value,
-            config=merged,
+            model_id=model_id,
+            config=config,
             notes=notes,
-            probe_capabilities=False,
         )
 
     def discover_local_models(self, models_dir: Path) -> list[ModelRecord]:
@@ -195,9 +190,12 @@ class ModelRegistry:
         return registered
 
     def list_models(self, task_type: str | None = None) -> list[ModelRecord]:
-        models = self.repo.list_all()
+        models = [
+            model for model in self.repo.list_all()
+            if model.adapter_type not in {AdapterType.GPT_VISION.value, AdapterType.GEMINI_VISION.value}
+        ]
         for m in models:
-            if m.adapter_type in {AdapterType.GPT_VISION.value, AdapterType.GEMINI_VISION.value} or str(m.weights_path).startswith("api://"):
+            if m.adapter_type in _API_PROVIDER_SPECS or str(m.weights_path).startswith("api://"):
                 exists = True
             else:
                 exists = Path(m.weights_path).exists()

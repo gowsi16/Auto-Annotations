@@ -15,8 +15,6 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from app import APP_NAME, APP_VERSION
 from app.core.context import AppContext
 from app.core.logging_config import get_logger
-from app.modules.gemini_vision.gemini_settings import resolve_default_gemini_key_file
-from app.modules.gpt_vision.gpt_settings import resolve_default_api_key_file
 from app.ui.main_window import MainWindow
 from app.ui.theme import apply_dark_industrial_theme
 
@@ -45,8 +43,6 @@ def main(argv: list[str] | None = None) -> int:
         storage_root=args.data_dir,
         persist_bootstrap=(args.data_dir is None),
         auto_discover_models=True,
-        api_key_file=resolve_default_api_key_file(),
-        gemini_api_key_file=resolve_default_gemini_key_file(),
     )
     QPixmapCache.setCacheLimit(ctx.config.pixmap_cache_mb * 1024)
     logger = get_logger("main")
@@ -69,6 +65,7 @@ def main(argv: list[str] | None = None) -> int:
                 "home",
                 "projects",
                 "upload_dataset",
+                "learning",
                 "auto_annotate",
                 "review_edit",
                 "training",

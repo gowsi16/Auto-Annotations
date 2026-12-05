@@ -17,7 +17,7 @@ from app.core.annotation_types import (
 )
 from app.core.context import AppContext
 from app.database.migrations.migrator import MigrationRunner
-from app.modules.gemini_vision.gemini_api_client import GeminiApiClient
+from app.modules.gpt_vision.gpt_api_client import TokenUsageSummary
 from app.modules.model_adapters.base import AdapterType
 from app.ui.main_window import ADVANCED_ITEMS, NAV_ITEMS, MainWindow
 from tests.conftest import make_synthetic_image
@@ -77,7 +77,12 @@ def test_v2_sidebar_and_advanced_settings_navigation(qtbot, app_ctx: AppContext)
     win.close()
 
 
-def test_v2_two_independent_datasets_reference_reuse_and_auto_annotate(qtbot, app_ctx: AppContext, tmp_path: Path) -> None:
+def test_v2_two_independent_datasets_reference_reuse_and_auto_annotate(
+    qtbot,
+    app_ctx: AppContext,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
     repo_root = Path(__file__).resolve().parents[2]
     yolo_det = repo_root / "models" / "yolo11n.pt"
     sam2_tiny = repo_root / "models" / "sam2.1_hiera_tiny.pt"
@@ -176,10 +181,32 @@ def test_v2_two_independent_datasets_reference_reuse_and_auto_annotate(qtbot, ap
     assert "Reference_GT_v1" in up.combined_summary_lbl.text()
     assert "Target_Line2" in up.combined_summary_lbl.text()
 
-    # 3. Auto Annotate: Gemini + YOLO + SAM using the shared Reference Dataset (mocked Gemini)
-    def _fake_generate_content(model: str, contents, config):
-        schema = getattr(config, "response_schema", None)
-        schema_name = getattr(schema, "__name__", "")
+    # Exercise UploadDatasetPage background worker buttons directly (verifies no duplicate 'role' arg crash)
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    t3_dir = tmp_path / "target_batch_3_ui"
+    t3_dir.mkdir(parents=True, exist_ok=True)
+    canvas3 = np.full((320, 320, 3), 235, dtype=np.uint8)
+    cv2.rectangle(canvas3, (70, 80), (230, 240), (30, 110, 220), -1)
+    cv2.imwrite(str(t3_dir / "t3_ui.jpg"), canvas3)
+
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", staticmethod(lambda *_a, **_kw: str(t3_dir)))
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", staticmethod(lambda *_a, **_kw: ([str(t3_dir / "t3_ui.jpg")], "")))
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *_a, **_kw: QMessageBox.StandardButton.Ok))
+
+    before_targets = up.target_dataset_combo.count()
+    up.btn_tgt_folder.click()
+    qtbot.waitUntil(lambda: up.target_dataset_combo.count() == before_targets + 1, timeout=5000)
+    up.btn_tgt_files.click()
+    qtbot.waitUntil(lambda: up.target_dataset_combo.count() == before_targets + 2, timeout=5000)
+
+    # Switch active target back to tgt2 before downstream prediction checks
+    up.target_dataset_combo.setCurrentIndex(up.target_dataset_combo.findData(tgt2.id))
+    assert "Target_Line2" in up.target_name_lbl.text()
+
+    # 3. Auto Annotate: Qwen + YOLO + SAM using the shared Reference Dataset (mocked Ollama)
+    def _fake_generate_structured(*, schema_cls, **kwargs):
+        schema_name = schema_cls.__name__
         if "ReferenceAnalysisResponse" in schema_name:
             payload = (
                 '{"class_profiles": [{"class_name": "part_box", "appearance": "Blue painted housing", '
@@ -193,18 +220,13 @@ def test_v2_two_independent_datasets_reference_reuse_and_auto_annotate(qtbot, ap
                 '{"resolutions": [], "additional_objects": ['
                 '{"class_name": "part_box", "confidence": 0.85, "uncertainty": "low", '
                 '"bbox": [70.0, 80.0, 230.0, 240.0], "reason": "Matches blue box reference", "description": "Blue box"}], '
-                '"image_notes": "Detected 1 blue box via Gemini"}'
+                '"image_notes": "Detected 1 blue box via Qwen"}'
             )
-        return SimpleNamespace(
-            text=payload,
-            usage_metadata=SimpleNamespace(prompt_token_count=120, candidates_token_count=30, total_token_count=150),
-        )
+        return schema_cls.model_validate_json(payload), TokenUsageSummary(120, 30, 150)
 
-    fake_gem_factory = lambda _k: SimpleNamespace(models=SimpleNamespace(generate_content=_fake_generate_content))
-    app_ctx.gemini_settings_manager.get_api_key = lambda: "AIzaSyTestFakeKey9999"  # type: ignore[method-assign]
-    gem_mock = GeminiApiClient(client_factory=fake_gem_factory)
-    app_ctx.combined_predictor.analyzer.gemini_client = gem_mock
-    app_ctx.combined_predictor.predictor.gemini_client = gem_mock
+    ollama_mock = SimpleNamespace(generate_structured=_fake_generate_structured)
+    app_ctx.combined_predictor.analyzer.ollama_client = ollama_mock
+    app_ctx.combined_predictor.predictor.ollama_client = ollama_mock
 
     yolo_rec = [m for m in app_ctx.combined_predictor.list_available_yolo_models() if m.adapter_type == AdapterType.YOLO_DETECTION.value][0]
     res_t2 = app_ctx.combined_predictor.run_prediction(
@@ -214,7 +236,7 @@ def test_v2_two_independent_datasets_reference_reuse_and_auto_annotate(qtbot, ap
         mode=CombinedPredictionMode.GPT_YOLO_SAM.value,
         yolo_model_id=yolo_rec.id,
         sam_model_id=sam_rec.id,
-        vision_provider="gemini",
+        vision_provider="ollama",
     )
     assert res_t2.processed_images == 1
     assert res_t2.annotations_created >= 1
@@ -260,18 +282,21 @@ def test_v2_two_independent_datasets_reference_reuse_and_auto_annotate(qtbot, ap
     aa = win._pages["auto_annotate"]
     assert aa.jobs_table.rowCount() >= 1
     assert not aa.adv_panel.isVisible()
+    assert aa.sam_combo.currentData() is not None
+
+    assert aa.method_combo.count() == 2
+    aa.method_combo.setCurrentIndex(aa.method_combo.findData("ollama_yolo_sam"))
+    assert aa.vision_model_combo.currentText() == "qwen2.5vl:3b"
+    aa.tgt_dataset_combo.setCurrentIndex(aa.tgt_dataset_combo.findData(tgt2.id))
+    aa.start_btn.click()
+    qtbot.waitUntil(lambda: "COMPLETED" in aa.lbl_job_status.text(), timeout=15000)
+
     aa.adv_toggle_btn.click()
     assert aa.adv_panel.isVisible()
 
-    # Settings UI Gemini configuration check (key masked cleanly)
     win.navigate_to("settings_providers")
     sp = win._pages["settings"]
-    saved_gem: dict[str, str] = {}
-    app_ctx.gemini_settings_manager.save_api_key = lambda k: saved_gem.setdefault("k", k)  # type: ignore[method-assign]
-    sp.gemini_api_key_edit.setText("AIzaFakeSecretKeyForMaskCheck")
-    sp.save_gemini_api_key(show_dialog=False)
-    assert saved_gem["k"] == "AIzaFakeSecretKeyForMaskCheck"
-    assert sp.gemini_api_key_edit.text() == ""
+    assert sp.ollama_model_id_edit.text() == "qwen2.5vl:3b"
 
     win.close()
 

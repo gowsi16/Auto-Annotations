@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Callable
 
@@ -139,6 +140,10 @@ class UploadDatasetPage(QWidget):
         self.btn_ref_folder.clicked.connect(self._import_reference_folder)
         ref_upload_row1.addWidget(self.btn_ref_yolo, stretch=1)
         ref_upload_row1.addWidget(self.btn_ref_folder, stretch=1)
+        self.ref_class_mapping = {}
+        map_button = QPushButton("Class Map…")
+        map_button.clicked.connect(self._edit_reference_class_mapping)
+        ref_upload_row1.addWidget(map_button)
         ref_layout.addLayout(ref_upload_row1)
 
         ref_upload_row2 = QHBoxLayout()
@@ -508,14 +513,15 @@ class UploadDatasetPage(QWidget):
         self.combined_summary_lbl.setText(f"{ref_summary}   |   {tgt_summary}   —   {readiness}")
 
     # ── Background Import Runner ─────────────────────────────────────────────────
-    def _launch_background_import(self, role: str, fn: Any, *args: Any, **kwargs: Any) -> None:
+    def _launch_background_import(self, dataset_role: str, fn: Any, *args: Any, **kwargs: Any) -> None:
         token = CancellationToken()
         self._active_token = token
-        self._last_import_role = role
+        self._last_import_role = dataset_role
         self.progress_bar.setVisible(True)
         self.progress_bar.setRange(0, 0)
         self.cancel_btn.setVisible(True)
 
+        kwargs.setdefault("role", dataset_role)
         worker = FunctionWorker(fn, *args, token=token, pass_progress=True, **kwargs)
         worker.signals.progress.connect(self._on_worker_progress)
         worker.signals.result.connect(self._on_import_complete)
@@ -589,7 +595,25 @@ class UploadDatasetPage(QWidget):
             Path(folder),
             copy_to_workspace=self.copy_chk.isChecked(),
             role=DatasetRole.REFERENCE.value,
+            class_mapping=dict(self.ref_class_mapping),
         )
+
+    def _edit_reference_class_mapping(self) -> None:
+        raw, accepted = QInputDialog.getMultiLineText(
+            self, "Reference Class Map", 'Map YOLO class IDs to project names, for example {"0": "part"}.',
+            json.dumps(self.ref_class_mapping, indent=2),
+        )
+        if accepted:
+            try:
+                mapping = json.loads(raw or "{}")
+                if not isinstance(mapping, dict) or any(
+                    int(index) < 0 or not isinstance(name, str) or not name.strip()
+                    for index, name in mapping.items()
+                ):
+                    raise ValueError("Provide a JSON object with non-negative IDs and class names.")
+                self.ref_class_mapping = {int(index): name.strip() for index, name in mapping.items()}
+            except (ValueError, TypeError) as exc:
+                QMessageBox.warning(self, "Invalid Class Map", str(exc))
 
     def _import_reference_folder(self) -> None:
         pid = self._require_project()
@@ -629,6 +653,7 @@ class UploadDatasetPage(QWidget):
             pid,
             Path(zip_file),
             role=DatasetRole.REFERENCE.value,
+            class_mapping=dict(self.ref_class_mapping),
         )
 
     def _auto_select_references(self) -> None:
@@ -702,6 +727,7 @@ class UploadDatasetPage(QWidget):
             pid,
             Path(zip_file),
             role=DatasetRole.TARGET.value,
+            read_labels=False,
         )
 
     def _import_target_video(self) -> None:

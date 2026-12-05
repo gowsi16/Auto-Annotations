@@ -40,15 +40,15 @@ from app.core.annotation_types import AnnotationSource, CombinedPredictionMode, 
 from app.core.context import AppContext
 from app.core.exceptions import AutoAnnotationsError
 from app.database.models import AnnotationRecord, ImageRecord
-from app.modules.gemini_vision.gemini_api_client import GeminiApiClient
-from app.modules.gemini_vision.gemini_settings import DEFAULT_GEMINI_MODEL_ID
 from app.modules.gpt_vision.combined_predictor import CombinedBatchSummary
-from app.modules.gpt_vision.gpt_api_client import ConnectionTestResult, GptApiClient
+from app.modules.gpt_vision.gpt_api_client import ConnectionTestResult
 from app.modules.gpt_vision.gpt_reference_analyzer import (
     CachedReferenceKnowledge,
     render_annotated_preview,
 )
-from app.modules.gpt_vision.gpt_settings import DEFAULT_GPT_MODEL_ID, sanitize_secrets
+from app.modules.ollama_vision.ollama_api_client import OllamaApiClient
+from app.modules.ollama_vision.ollama_settings import build_ollama_model_choices
+from app.modules.gpt_vision.gpt_settings import sanitize_secrets
 from app.ui.theme import COLORS
 from app.ui.widgets.common import PageHeader
 from app.utils.image_utils import load_image_bgr
@@ -160,9 +160,9 @@ class ReferencePredictionPage(QWidget):
 
         header = PageHeader(
             "Reference-Based AI Prediction",
-            "Analyze 10–100 annotated reference examples with GPT Vision once, then predict using GPT + YOLO + SAM, YOLO + SAM, or GPT + SAM.",
+            "Use annotated references with Qwen + YOLO + SAM, or generate masks with YOLO + SAM.",
         )
-        self.btn_test_api = QPushButton("Test GPT API")
+        self.btn_test_api = QPushButton("Test Local Qwen")
         self.btn_test_api.clicked.connect(self._test_gpt_connection)
         self.btn_upload_refs = QPushButton("Upload Annotated Refs...")
         self.btn_upload_refs.setObjectName("SuccessButton")
@@ -185,7 +185,7 @@ class ReferencePredictionPage(QWidget):
         status_card.setObjectName("Card")
         status_row = QHBoxLayout(status_card)
         status_row.setContentsMargins(12, 8, 12, 8)
-        self.gpt_status_lbl = QLabel("GPT API: Checking...")
+        self.gpt_status_lbl = QLabel("Checking local Qwen…")
         self.gpt_status_lbl.setWordWrap(True)
         self.ref_count_lbl = QLabel("Reference Images: 0 | Target Images: 0")
         self.ref_count_lbl.setStyleSheet(f"color: {COLORS['cyan']}; font-weight: 600; background: transparent;")
@@ -243,7 +243,7 @@ class ReferencePredictionPage(QWidget):
         left_layout.addWidget(self.ref_preview_lbl)
 
         analyze_row = QHBoxLayout()
-        self.btn_analyze_refs = QPushButton("Analyze References with GPT (Cache)")
+        self.btn_analyze_refs = QPushButton("Analyze References with Qwen")
         self.btn_analyze_refs.setObjectName("PrimaryButton")
         self.btn_analyze_refs.clicked.connect(lambda: self.run_reference_analysis_async(force_refresh=True))
         analyze_row.addWidget(self.btn_analyze_refs)
@@ -251,7 +251,7 @@ class ReferencePredictionPage(QWidget):
 
         self.ref_summary_txt = QPlainTextEdit()
         self.ref_summary_txt.setReadOnly(True)
-        self.ref_summary_txt.setPlaceholderText("Cached GPT visual summary of reference classes will appear here...")
+        self.ref_summary_txt.setPlaceholderText("Cached Qwen visual summary of reference classes will appear here...")
         self.ref_summary_txt.setMaximumHeight(150)
         left_layout.addWidget(self.ref_summary_txt, stretch=1)
 
@@ -275,19 +275,14 @@ class ReferencePredictionPage(QWidget):
         cfg_grid.setSpacing(8)
 
         self.mode_combo = QComboBox()
-        self.mode_combo.addItem("A. GPT + YOLO + SAM (Hybrid Class & Mask)", CombinedPredictionMode.GPT_YOLO_SAM.value)
-        self.mode_combo.addItem("B. YOLO + SAM (Fast Local Detection + Masks)", CombinedPredictionMode.YOLO_SAM.value)
-        self.mode_combo.addItem("C. GPT + SAM (Zero-Shot Reference Boxes + Masks)", CombinedPredictionMode.GPT_SAM.value)
+        self.mode_combo.addItem("A. Qwen + YOLO + SAM", CombinedPredictionMode.GPT_YOLO_SAM.value)
+        self.mode_combo.addItem("B. YOLO + SAM", CombinedPredictionMode.YOLO_SAM.value)
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
 
-        self.vision_provider_combo = QComboBox()
-        self.vision_provider_combo.addItem("OpenAI (GPT Vision)", "openai")
-        self.vision_provider_combo.addItem("Google (Gemini Vision)", "gemini")
-        self.vision_provider_combo.currentIndexChanged.connect(self._on_vision_provider_changed)
 
         self.gpt_model_combo = QComboBox()
         self.gpt_model_combo.setEditable(True)
-        self.gpt_model_combo.addItems([DEFAULT_GPT_MODEL_ID, "gpt-4.1", "gpt-4o"])
+        self.gpt_model_combo.addItems(build_ollama_model_choices(self.ctx.ollama_settings_manager.load().model_id))
 
         self.yolo_combo = QComboBox()
         self.sam_combo = QComboBox()
@@ -326,8 +321,7 @@ class ReferencePredictionPage(QWidget):
         run_row.addWidget(self.progress_bar, stretch=1)
 
         cfg_grid.addRow("Prediction Mode", self.mode_combo)
-        cfg_grid.addRow("Vision Provider", self.vision_provider_combo)
-        cfg_grid.addRow("Vision Model", self.gpt_model_combo)
+        cfg_grid.addRow("Qwen Model", self.gpt_model_combo)
         cfg_grid.addRow("YOLO Model", self.yolo_combo)
         cfg_grid.addRow("SAM Model", self.sam_combo)
         cfg_grid.addRow("Thresholds", thresh_row)
@@ -376,7 +370,7 @@ class ReferencePredictionPage(QWidget):
         # Annotations Review Table & Controls
         self.pred_table = QTableWidget(0, 6)
         self.pred_table.setHorizontalHeaderLabels(
-            ["Class", "Confidence", "Type", "Provider", "Status", "GPT / Visual Reason"]
+            ["Class", "Confidence", "Type", "Provider", "Status", "Visual Reason"]
         )
         self.pred_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
         self.pred_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -421,50 +415,9 @@ class ReferencePredictionPage(QWidget):
         self._populate_model_combos()
         self._populate_datasets()
 
-    def _active_vision_provider(self) -> str:
-        return str(self.vision_provider_combo.currentData() or "openai")
-
-    def _on_vision_provider_changed(self) -> None:
-        prov = self._active_vision_provider()
-        self.gpt_model_combo.blockSignals(True)
-        self.gpt_model_combo.clear()
-        if prov == "gemini":
-            self.gpt_model_combo.addItems([DEFAULT_GEMINI_MODEL_ID, "gemini-3.8-pro", "gemini-2.5-pro"])
-        else:
-            self.gpt_model_combo.addItems([DEFAULT_GPT_MODEL_ID, "gpt-4.1", "gpt-4o"])
-        self.gpt_model_combo.blockSignals(False)
-        self._refresh_gpt_status()
-
     def _refresh_gpt_status(self) -> None:
-        prov = self._active_vision_provider()
-        if prov == "gemini":
-            cfg = self.ctx.gemini_settings_manager.load()
-            idx = self.gpt_model_combo.findText(cfg.model_id)
-            if idx >= 0:
-                self.gpt_model_combo.setCurrentIndex(idx)
-            else:
-                self.gpt_model_combo.setCurrentText(cfg.model_id)
-            has_key = self.ctx.gemini_settings_manager.has_api_key()
-            summary = self.ctx.gemini_settings_manager.key_source_summary()
-            st = cfg.last_connection_status
-            color = COLORS["emerald"] if (st == "connected" and has_key) else (COLORS["cyan"] if has_key else COLORS["accent"])
-            self.gpt_status_lbl.setText(f"Gemini API ({st.upper()}): {summary}")
-            self.gpt_status_lbl.setStyleSheet(f"color: {color}; font-weight: 600; background: transparent;")
-            return
-
-        cfg = self.ctx.gpt_settings_manager.load()
-        idx = self.gpt_model_combo.findText(cfg.model_id)
-        if idx >= 0:
-            self.gpt_model_combo.setCurrentIndex(idx)
-        else:
-            self.gpt_model_combo.setCurrentText(cfg.model_id)
-
-        has_key = self.ctx.gpt_settings_manager.has_api_key()
-        summary = self.ctx.gpt_settings_manager.key_source_summary()
-        st = cfg.last_connection_status
-        color = COLORS["emerald"] if (st == "connected" and has_key) else (COLORS["cyan"] if has_key else COLORS["accent"])
-        self.gpt_status_lbl.setText(f"GPT API ({st.upper()}): {summary}")
-        self.gpt_status_lbl.setStyleSheet(f"color: {color}; font-weight: 600; background: transparent;")
+        cfg = self.ctx.ollama_settings_manager.load()
+        self.gpt_status_lbl.setText(f"Qwen ({cfg.last_connection_status.upper()}) · {cfg.model_id} @ {cfg.base_url}")
 
     def _populate_model_combos(self) -> None:
         prev_yolo = self.yolo_combo.currentData()
@@ -555,9 +508,7 @@ class ReferencePredictionPage(QWidget):
     def _on_mode_changed(self) -> None:
         mode = str(self.mode_combo.currentData() or CombinedPredictionMode.GPT_YOLO_SAM.value)
         uses_gpt = mode != CombinedPredictionMode.YOLO_SAM.value
-        uses_yolo = mode != CombinedPredictionMode.GPT_SAM.value
         self.gpt_model_combo.setEnabled(uses_gpt)
-        self.yolo_combo.setEnabled(uses_yolo)
         self.chk_match_yolo_classes.setEnabled(mode == CombinedPredictionMode.YOLO_SAM.value)
 
     def _on_ref_selected(self, row: int) -> None:
@@ -590,42 +541,22 @@ class ReferencePredictionPage(QWidget):
         self.ref_summary_txt.setPlainText(cached.format_prompt_context())
 
     def _test_gpt_connection(self) -> None:
-        prov = self._active_vision_provider()
-        default_mid = DEFAULT_GEMINI_MODEL_ID if prov == "gemini" else DEFAULT_GPT_MODEL_ID
-        model_id = self.gpt_model_combo.currentText().strip() or default_mid
+        cfg = self.ctx.ollama_settings_manager.load()
+        model_id = self.gpt_model_combo.currentText().strip() or cfg.model_id
         self.btn_test_api.setEnabled(False)
-
-        if prov == "gemini":
-            api_key = self.ctx.gemini_settings_manager.get_api_key()
-            self.gpt_status_lbl.setText(f"Testing Google Gemini API ({model_id})...")
-
-            def _ping() -> ConnectionTestResult:
-                return GeminiApiClient().test_connection(api_key=api_key, model_id=model_id)
-        else:
-            api_key = self.ctx.gpt_settings_manager.get_api_key()
-            self.gpt_status_lbl.setText(f"Testing OpenAI Responses API ({model_id})...")
-
-            def _ping() -> ConnectionTestResult:
-                return GptApiClient().test_connection(api_key=api_key, model_id=model_id)
-
-        worker = FunctionWorker(_ping)
+        self.gpt_status_lbl.setText(f"Testing local Qwen ({model_id})...")
+        worker = FunctionWorker(OllamaApiClient().test_connection, base_url=cfg.base_url, model_id=model_id)
         worker.signals.result.connect(self._on_api_test_done)
-        worker.signals.error.connect(lambda err: self._on_api_test_err(err))
+        worker.signals.error.connect(self._on_api_test_err)
         worker.signals.finished.connect(lambda: self.btn_test_api.setEnabled(True))
         self.ctx.thread_pool.start(worker)
 
     def _on_api_test_done(self, res: ConnectionTestResult) -> None:
-        if self._active_vision_provider() == "gemini":
-            self.ctx.gemini_settings_manager.update_connection_status(res.status, res.message)
-        else:
-            self.ctx.gpt_settings_manager.update_connection_status(res.status, res.message)
+        self.ctx.ollama_settings_manager.update_connection_status(res.status, res.message)
         self._refresh_gpt_status()
 
     def _on_api_test_err(self, err: str) -> None:
-        if self._active_vision_provider() == "gemini":
-            self.ctx.gemini_settings_manager.update_connection_status("error", sanitize_secrets(err.splitlines()[0]))
-        else:
-            self.ctx.gpt_settings_manager.update_connection_status("error", sanitize_secrets(err.splitlines()[0]))
+        self.ctx.ollama_settings_manager.update_connection_status("error", err.splitlines()[0])
         self._refresh_gpt_status()
 
     def _upload_annotated_references_dialog(self) -> None:
@@ -671,9 +602,8 @@ class ReferencePredictionPage(QWidget):
         if not pid or not ds_id or not self._ref_images:
             QMessageBox.warning(self, "Missing References", "Select a project/dataset with annotated reference images first.")
             return
-        prov = self._active_vision_provider()
-        default_mid = DEFAULT_GEMINI_MODEL_ID if prov == "gemini" else DEFAULT_GPT_MODEL_ID
-        model_id = self.gpt_model_combo.currentText().strip() or default_mid
+        prov = "ollama"
+        model_id = self.gpt_model_combo.currentText().strip() or self.ctx.ollama_settings_manager.load().model_id
         classes = [c.name for c in self.ctx.class_manager.list_classes(pid)]
         anns_by_img = {
             im.id: [
@@ -718,12 +648,11 @@ class ReferencePredictionPage(QWidget):
             QMessageBox.information(self, "Busy", "A prediction run is already active.")
             return
 
-        prov = self._active_vision_provider()
-        default_mid = DEFAULT_GEMINI_MODEL_ID if prov == "gemini" else DEFAULT_GPT_MODEL_ID
+        prov = "ollama"
         mode = str(self.mode_combo.currentData() or CombinedPredictionMode.GPT_YOLO_SAM.value)
         yolo_id = self.yolo_combo.currentData()
         sam_id = self.sam_combo.currentData()
-        gpt_model = self.gpt_model_combo.currentText().strip() or default_mid
+        gpt_model = self.gpt_model_combo.currentText().strip() or self.ctx.ollama_settings_manager.load().model_id
         target_ids = [self._current_target_id] if (self.chk_selected_only.isChecked() and self._current_target_id) else None
 
         token = CancellationToken()

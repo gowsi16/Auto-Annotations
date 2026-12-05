@@ -20,8 +20,21 @@ from app.modules.gpt_vision.gpt_settings import (
     sanitize_secrets,
 )
 
-DEFAULT_GEMINI_MODEL_ID = "gemini-3.8-flash"
+DEFAULT_GEMINI_MODEL_ID = "gemini-3.5-flash-lite"
 DEFAULT_GEMINI_KEY_FILENAME = "gemini-api-key.txt"
+GEMINI_SUGGESTED_MODELS: tuple[str, ...] = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+)
+
+
+def build_gemini_model_choices(selected_model: str | None = None) -> list[str]:
+    """Return ordered unique Gemini Vision model IDs starting with `selected_model` if provided."""
+    cleaned = (selected_model or "").strip()
+    candidates = ([cleaned] if cleaned else []) + list(GEMINI_SUGGESTED_MODELS)
+    return list(dict.fromkeys(candidates))
 GEMINI_SETTINGS_KEY = "gemini_vision"
 GEMINI_KEYRING_SERVICE = "AUTO-ANNOTATIONS-Gemini"
 GEMINI_KEYRING_USERNAME = "gemini_api_key"

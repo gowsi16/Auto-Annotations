@@ -33,6 +33,7 @@ class AdapterType(StrEnum):
     MOBILE_SAM = "mobile_sam"
     GPT_VISION = "gpt_vision"
     GEMINI_VISION = "gemini_vision"
+    OLLAMA_VISION = "ollama_vision"
 
 
 @dataclass(slots=True)
@@ -143,6 +144,8 @@ class BaseModelAdapter(ABC):
                 AdapterType.SAM2: ProviderType.SAM2_REFINED.value,
                 AdapterType.MOBILE_SAM: ProviderType.SAM2_REFINED.value,
                 AdapterType.GPT_VISION: ProviderType.GPT.value,
+                AdapterType.GEMINI_VISION: ProviderType.GEMINI.value,
+                AdapterType.OLLAMA_VISION: ProviderType.OLLAMA.value,
             }.get(self.adapter_type, ProviderType.YOLO.value)
 
             normalized.append(

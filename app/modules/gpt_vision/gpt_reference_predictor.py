@@ -25,6 +25,10 @@ from app.modules.gpt_vision.gpt_settings import (
     GptSettingsManager,
     sanitize_secrets,
 )
+from app.modules.gpt_vision.vision_provider_dispatch import (
+    invoke_non_openai_structured,
+    normalize_vision_provider,
+)
 from app.modules.model_adapters.base import RawPrediction
 from app.workers.base_worker import CancellationToken
 
@@ -134,12 +138,16 @@ class GptReferencePredictor:
         client_factory: Callable[[str, float], Any] | None = None,
         gemini_settings_manager: Any | None = None,
         gemini_client: Any | None = None,
+        ollama_settings_manager: Any | None = None,
+        ollama_client: Any | None = None,
     ) -> None:
         self.settings_manager = settings_manager
         self.cost_tracker = cost_tracker
         self._client_factory = client_factory
         self.gemini_settings_manager = gemini_settings_manager
         self.gemini_client = gemini_client
+        self.ollama_settings_manager = ollama_settings_manager
+        self.ollama_client = ollama_client
 
     def _create_client(self, api_key: str, timeout_sec: float) -> Any:
         if self._client_factory is not None:
@@ -159,13 +167,13 @@ class GptReferencePredictor:
         image_id: str | None = None,
         job_id: str | None = None,
         token: CancellationToken | None = None,
-        vision_provider: str = "openai",
+        vision_provider: str = "ollama",
     ) -> ReferenceGptOutput:
         """Predict object classes, descriptions, and candidate pixel bboxes in ONE API call."""
         if token is not None:
             token.check_point()
 
-        use_gemini = (vision_provider or "openai").strip().lower() == "gemini"
+        eff_prov = normalize_vision_provider(vision_provider)
         h, w = image_bgr.shape[:2]
 
         class_lookup = {c.strip().lower(): (idx, c.strip()) for idx, c in enumerate(class_names) if c and c.strip()}
@@ -192,48 +200,26 @@ class GptReferencePredictor:
             f"for allowed classes: {', '.join(c for _, c in class_lookup.values())}."
         )
 
-        if use_gemini:
-            from app.modules.gemini_vision.gemini_api_client import GeminiApiClient
-            from app.modules.gemini_vision.gemini_settings import DEFAULT_GEMINI_MODEL_ID
-
-            api_key = self.gemini_settings_manager.get_api_key() if self.gemini_settings_manager else None
-            if not api_key:
-                raise InferenceError("Gemini API key not found. Configure gemini-api-key.txt or save a key in Settings.")
-            gem_cfg = self.gemini_settings_manager.load() if self.gemini_settings_manager else None
-            target_model = (model_id or (gem_cfg.model_id if gem_cfg else DEFAULT_GEMINI_MODEL_ID)).strip()
-            g_client = self.gemini_client or GeminiApiClient()
-            try:
-                parsed, usage = g_client.generate_structured(
-                    api_key=api_key,
-                    model_id=target_model,
-                    prompt_text=prompt,
-                    images_bgr=[image_bgr],
-                    schema_cls=RefTargetDetectionResponse,
-                    instructions=instructions,
-                    token=token,
-                )
-                if self.cost_tracker is not None:
-                    self.cost_tracker.record_usage(
-                        ApiUsageRecord(
-                            job_id=job_id,
-                            provider="gemini",
-                            model_name=target_model,
-                            image_id=image_id,
-                            input_tokens=usage.input_tokens,
-                            output_tokens=usage.output_tokens,
-                            total_tokens=usage.total_tokens,
-                            status="success",
-                        )
-                    )
-            except JobCancelledError:
-                raise
-            except Exception as exc:
-                safe = sanitize_secrets(str(exc), (api_key,))
-                if self.cost_tracker is not None:
-                    self.cost_tracker.record_usage(
-                        ApiUsageRecord(job_id=job_id, provider="gemini", model_name=target_model, image_id=image_id, status="error", error_message=safe[:500])
-                    )
-                raise InferenceError(f"Gemini reference prediction failed: {safe}") from exc
+        if eff_prov in {"gemini", "ollama"}:
+            parsed, usage, target_model = invoke_non_openai_structured(
+                vision_provider=eff_prov,
+                model_id=model_id,
+                prompt_text=prompt,
+                images_bgr=[image_bgr],
+                schema_cls=RefTargetDetectionResponse,
+                instructions=instructions,
+                gemini_settings_manager=self.gemini_settings_manager,
+                gemini_client=self.gemini_client,
+                ollama_settings_manager=self.ollama_settings_manager,
+                ollama_client=self.ollama_client,
+                cost_tracker=self.cost_tracker,
+                job_id=job_id,
+                image_id=image_id,
+                error_prefix=f"{eff_prov.title()} reference prediction failed",
+                token=token,
+            )
+            source_prefix = eff_prov
+            out_provider = ProviderType.GEMINI.value if eff_prov == "gemini" else ProviderType.OLLAMA.value
         else:
             api_key = self.settings_manager.get_api_key()
             if not api_key:
@@ -244,6 +230,8 @@ class GptReferencePredictor:
             cfg = self.settings_manager.load()
             target_model = (model_id or cfg.model_id or DEFAULT_GPT_MODEL_ID).strip()
             detail = (detail_level or cfg.detail_level or "auto").strip().lower()
+            source_prefix = "gpt"
+            out_provider = ProviderType.GPT.value
             data_url = encode_image_bgr_to_data_url(image_bgr, quality=92)
             client = self._create_client(api_key, float(cfg.request_timeout_sec))
 
@@ -326,14 +314,14 @@ class GptReferencePredictor:
                     bbox=clamped,
                     task_type=TaskType.DETECTION,
                     review_status=ReviewStatus.PENDING_REVIEW,
-                    provider_type=ProviderType.GPT.value,
+                    provider_type=out_provider,
                     metadata={
                         "confidence_kind": "model_estimated",
                         "is_calibrated": False,
                         "uncertainty_level": obj.uncertainty,
                         "reason": (obj.reason or "").strip(),
                         "description": (obj.description or "").strip(),
-                        "model_source": f"gpt:{target_model}",
+                        "model_source": f"{source_prefix}:{target_model}",
                     },
                 )
             )
@@ -359,12 +347,12 @@ class GptReferencePredictor:
         image_id: str | None = None,
         job_id: str | None = None,
         token: CancellationToken | None = None,
-        vision_provider: str = "openai",
+        vision_provider: str = "ollama",
     ) -> ReferenceGptOutput:
         """Resolve all YOLO candidate classes and catch missed objects in ONE single image-level Vision call."""
         if token is not None:
             token.check_point()
-        use_gemini = (vision_provider or "openai").strip().lower() == "gemini"
+        eff_prov = normalize_vision_provider(vision_provider)
         h, w = image_bgr.shape[:2]
 
         class_lookup = {c.strip().lower(): (idx, c.strip()) for idx, c in enumerate(class_names) if c and c.strip()}
@@ -401,55 +389,25 @@ class GptReferencePredictor:
             "Analyze the image once and resolve all candidates + any missed reference objects."
         )
 
-        if use_gemini:
-            from app.modules.gemini_vision.gemini_api_client import GeminiApiClient
-            from app.modules.gemini_vision.gemini_settings import DEFAULT_GEMINI_MODEL_ID
-
-            api_key = self.gemini_settings_manager.get_api_key() if self.gemini_settings_manager else None
-            if not api_key:
-                raise InferenceError("Gemini API key not found. Configure gemini-api-key.txt or save a key in Settings.")
-            gem_cfg = self.gemini_settings_manager.load() if self.gemini_settings_manager else None
-            target_model = (model_id or (gem_cfg.model_id if gem_cfg else DEFAULT_GEMINI_MODEL_ID)).strip()
-            g_client = self.gemini_client or GeminiApiClient()
-            try:
-                parsed, usage = g_client.generate_structured(
-                    api_key=api_key,
-                    model_id=target_model,
-                    prompt_text=prompt,
-                    images_bgr=[image_bgr],
-                    schema_cls=RefYoloResolutionResponse,
-                    instructions=instructions,
-                    token=token,
-                )
-                if self.cost_tracker is not None:
-                    self.cost_tracker.record_usage(
-                        ApiUsageRecord(
-                            job_id=job_id,
-                            provider="gemini",
-                            model_name=target_model,
-                            image_id=image_id,
-                            input_tokens=usage.input_tokens,
-                            output_tokens=usage.output_tokens,
-                            total_tokens=usage.total_tokens,
-                            status="success",
-                        )
-                    )
-            except JobCancelledError:
-                raise
-            except Exception as exc:
-                safe = sanitize_secrets(str(exc), (api_key,))
-                if self.cost_tracker is not None:
-                    self.cost_tracker.record_usage(
-                        ApiUsageRecord(
-                            job_id=job_id,
-                            provider="gemini",
-                            model_name=target_model,
-                            image_id=image_id,
-                            status="error",
-                            error_message=safe[:500],
-                        )
-                    )
-                raise InferenceError(f"Gemini YOLO-candidate resolution failed: {safe}") from exc
+        if eff_prov in {"gemini", "ollama"}:
+            parsed, usage, target_model = invoke_non_openai_structured(
+                vision_provider=eff_prov,
+                model_id=model_id,
+                prompt_text=prompt,
+                images_bgr=[image_bgr],
+                schema_cls=RefYoloResolutionResponse,
+                instructions=instructions,
+                gemini_settings_manager=self.gemini_settings_manager,
+                gemini_client=self.gemini_client,
+                ollama_settings_manager=self.ollama_settings_manager,
+                ollama_client=self.ollama_client,
+                cost_tracker=self.cost_tracker,
+                job_id=job_id,
+                image_id=image_id,
+                error_prefix=f"{eff_prov.title()} YOLO-candidate resolution failed",
+                token=token,
+            )
+            source_prefix = eff_prov
         else:
             api_key = self.settings_manager.get_api_key()
             if not api_key:
@@ -460,6 +418,8 @@ class GptReferencePredictor:
             cfg = self.settings_manager.load()
             target_model = (model_id or cfg.model_id or DEFAULT_GPT_MODEL_ID).strip()
             detail = (detail_level or cfg.detail_level or "auto").strip().lower()
+            source_prefix = "gpt"
+            out_provider = ProviderType.GPT.value
             data_url = encode_image_bgr_to_data_url(image_bgr, quality=92)
             client = self._create_client(api_key, float(cfg.request_timeout_sec))
 
@@ -563,7 +523,7 @@ class GptReferencePredictor:
                         "description": (res.description or "").strip(),
                         "yolo_original_class": base_cand.class_name,
                         "yolo_confidence": round(float(base_cand.confidence), 4),
-                        "model_source": f"gpt+yolo:{target_model}",
+                        "model_source": f"{source_prefix}+yolo:{target_model}",
                     },
                 )
             )
@@ -623,7 +583,7 @@ class GptReferencePredictor:
                         "uncertainty_level": obj.uncertainty,
                         "reason": (obj.reason or "").strip(),
                         "description": (obj.description or "").strip(),
-                        "model_source": f"gpt_add:{target_model}",
+                        "model_source": f"{source_prefix}_add:{target_model}",
                     },
                 )
             )

@@ -29,6 +29,11 @@ from app.modules.gpt_vision.gpt_settings import (
     GptSettingsManager,
     sanitize_secrets,
 )
+from app.modules.gpt_vision.vision_provider_dispatch import (
+    invoke_non_openai_structured,
+    normalize_vision_provider,
+    resolve_non_openai_target_model,
+)
 from app.utils.image_utils import load_image_bgr
 from app.workers.base_worker import CancellationToken
 
@@ -240,6 +245,8 @@ class GptReferenceAnalyzer:
         client_factory: Callable[[str, float], Any] | None = None,
         gemini_settings_manager: Any | None = None,
         gemini_client: Any | None = None,
+        ollama_settings_manager: Any | None = None,
+        ollama_client: Any | None = None,
     ) -> None:
         self.db = db
         self.app_config = app_config
@@ -248,6 +255,8 @@ class GptReferenceAnalyzer:
         self._client_factory = client_factory
         self.gemini_settings_manager = gemini_settings_manager
         self.gemini_client = gemini_client
+        self.ollama_settings_manager = ollama_settings_manager
+        self.ollama_client = ollama_client
 
     def _create_openai_client(self, api_key: str, timeout_sec: float) -> Any:
         if self._client_factory is not None:
@@ -390,20 +399,20 @@ class GptReferenceAnalyzer:
         model_id: str | None = None,
         force_refresh: bool = False,
         token: CancellationToken | None = None,
-        vision_provider: str = "openai",
+        vision_provider: str = "ollama",
     ) -> CachedReferenceKnowledge:
         """Analyze reference examples with GPT/Gemini once or return cached reference knowledge."""
         if not ref_images:
             raise InferenceError("At least one annotated reference image is required for reference analysis.")
 
-        use_gemini = (vision_provider or "openai").strip().lower() == "gemini"
-        if use_gemini:
-            from app.modules.gemini_vision.gemini_api_client import GeminiApiClient
-            from app.modules.gemini_vision.gemini_settings import DEFAULT_GEMINI_MODEL_ID
-
-            gem_cfg = self.gemini_settings_manager.load() if self.gemini_settings_manager else None
-            target_model = (model_id or (gem_cfg.model_id if gem_cfg else DEFAULT_GEMINI_MODEL_ID)).strip()
-            cache_model_key = f"gemini:{target_model}"
+        eff_prov = normalize_vision_provider(vision_provider)
+        if eff_prov in {"gemini", "ollama"}:
+            cache_model_key, target_model = resolve_non_openai_target_model(
+                vision_provider=eff_prov,
+                model_id=model_id,
+                gemini_settings_manager=self.gemini_settings_manager,
+                ollama_settings_manager=self.ollama_settings_manager,
+            )
         else:
             gpt_cfg = self.settings_manager.load()
             target_model = (model_id or gpt_cfg.model_id or DEFAULT_GPT_MODEL_ID).strip()
@@ -439,46 +448,22 @@ class GptReferenceAnalyzer:
             + "\n\n".join(notes_blocks)
         )
 
-        if use_gemini:
-            api_key = self.gemini_settings_manager.get_api_key() if self.gemini_settings_manager else None
-            if not api_key:
-                raise InferenceError(
-                    "Gemini API key is not configured. Place your key in gemini-api-key.txt or save it in Settings."
-                )
-            g_client = self.gemini_client or GeminiApiClient()
-            try:
-                parsed, usage = g_client.generate_structured(
-                    api_key=api_key,
-                    model_id=target_model,
-                    prompt_text=prompt_text,
-                    images_bgr=sheets,
-                    schema_cls=ReferenceAnalysisResponse,
-                    instructions=instructions,
-                    token=token,
-                )
-                self.cost_tracker.record_usage(
-                    ApiUsageRecord(
-                        provider="gemini",
-                        model_name=target_model,
-                        input_tokens=usage.input_tokens,
-                        output_tokens=usage.output_tokens,
-                        total_tokens=usage.total_tokens,
-                        status="success",
-                    )
-                )
-            except JobCancelledError:
-                raise
-            except Exception as exc:
-                safe = sanitize_secrets(str(exc), (api_key,))
-                self.cost_tracker.record_usage(
-                    ApiUsageRecord(
-                        provider="gemini",
-                        model_name=target_model,
-                        status="error",
-                        error_message=safe[:500],
-                    )
-                )
-                raise InferenceError(f"Gemini reference understanding failed: {safe}") from exc
+        if eff_prov in {"gemini", "ollama"}:
+            parsed, usage, target_model = invoke_non_openai_structured(
+                vision_provider=eff_prov,
+                model_id=target_model,
+                prompt_text=prompt_text,
+                images_bgr=sheets,
+                schema_cls=ReferenceAnalysisResponse,
+                instructions=instructions,
+                gemini_settings_manager=self.gemini_settings_manager,
+                gemini_client=self.gemini_client,
+                ollama_settings_manager=self.ollama_settings_manager,
+                ollama_client=self.ollama_client,
+                cost_tracker=self.cost_tracker,
+                error_prefix=f"{eff_prov.title()} reference understanding failed",
+                token=token,
+            )
 
             knowledge = CachedReferenceKnowledge(
                 project_id=project_id,

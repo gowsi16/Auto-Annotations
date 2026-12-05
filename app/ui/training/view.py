@@ -33,7 +33,7 @@ from app.core.context import AppContext
 from app.modules.training_engine.augmenter import AugmentationConfig
 from app.ui.theme import COLORS
 from app.ui.widgets.common import PageHeader
-from app.workers.base_worker import FunctionWorker
+from app.workers.base_worker import CancellationToken, FunctionWorker
 
 
 class TrainingPage(QWidget):
@@ -42,6 +42,7 @@ class TrainingPage(QWidget):
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.ctx = ctx
+        self._training_token = None
         self._build_ui()
         self.ctx.signals.active_project_changed.connect(lambda _pid: self.refresh())
         self.ctx.signals.datasets_updated.connect(lambda _pid: self.refresh())
@@ -58,6 +59,8 @@ class TrainingPage(QWidget):
             "Prepare human-approved datasets with augmentations, launch YOLO training, compare runs, and prioritize uncertain samples.",
         )
         root.addWidget(header)
+        self.learning_button = QPushButton("Open Dataset Preparation and Active Learning")
+        root.addWidget(self.learning_button)
 
         self.tabs = QTabWidget()
 
@@ -124,11 +127,17 @@ class TrainingPage(QWidget):
         self.btn_train = QPushButton("Start YOLO Training")
         self.btn_train.setObjectName("PrimaryButton")
         self.btn_train.clicked.connect(self._start_training)
+        self.btn_cancel_training = QPushButton("Cancel Training")
+        self.btn_cancel_training.setEnabled(False)
+        self.btn_cancel_training.clicked.connect(
+            lambda: self._training_token.cancel() if self._training_token else None
+        )
         self.btn_val = QPushButton("Validate Model")
         self.btn_val.setObjectName("SuccessButton")
         self.btn_val.clicked.connect(self._run_validation)
         btn_row.addWidget(self.btn_prep_only)
         btn_row.addWidget(self.btn_train)
+        btn_row.addWidget(self.btn_cancel_training)
         btn_row.addWidget(self.btn_val)
         btn_row.addStretch(1)
 
@@ -321,6 +330,8 @@ class TrainingPage(QWidget):
             QMessageBox.warning(self, "Missing Inputs", "Select project, dataset, and base .pt weights.")
             return
         self.btn_train.setEnabled(False)
+        self.btn_cancel_training.setEnabled(True)
+        self._training_token = CancellationToken()
         self.train_log.setPlainText("Starting YOLO training in background worker...")
         worker = FunctionWorker(
             self.ctx.training_engine.start_yolo_training,
@@ -336,11 +347,20 @@ class TrainingPage(QWidget):
             augment_cfg=self._aug_cfg(),
             only_verified_reference=self.chk_ref_gt_only.isChecked(),
             pass_progress=True,
+            token=self._training_token,
         )
         worker.signals.result.connect(self._on_run_finished)
+        worker.signals.progress.connect(lambda _current, _total, message: self.train_log.appendPlainText(message))
         worker.signals.error.connect(lambda err: self.train_log.setPlainText(f"Training failed:\n{err}"))
-        worker.signals.finished.connect(lambda: (self.btn_train.setEnabled(True), self.refresh()))
+        worker.signals.cancelled.connect(lambda: self.train_log.appendPlainText("Training cancelled."))
+        worker.signals.finished.connect(self._training_finished)
         self.ctx.thread_pool.start(worker)
+
+    def _training_finished(self):
+        self._training_token = None
+        self.btn_train.setEnabled(True)
+        self.btn_cancel_training.setEnabled(False)
+        self.refresh()
 
     def _run_validation(self) -> None:
         pid = self.ctx.active_project_id

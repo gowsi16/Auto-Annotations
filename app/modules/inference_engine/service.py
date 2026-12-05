@@ -21,6 +21,8 @@ from app.modules.gemini_vision.gemini_settings import GeminiSettingsManager
 from app.modules.gpt_vision.gpt_api_client import GptApiClient, TokenUsageSummary
 from app.modules.gpt_vision.gpt_settings import GptSettingsManager
 from app.modules.model_registry.service import ModelRegistry
+from app.modules.ollama_vision.ollama_api_client import OllamaApiClient
+from app.modules.ollama_vision.ollama_settings import OllamaSettingsManager
 from app.utils.image_utils import load_image_bgr
 from app.workers.base_worker import CancellationToken
 
@@ -39,6 +41,8 @@ class InferenceEngine:
         gpt_api_client: GptApiClient | None = None,
         gemini_settings_manager: GeminiSettingsManager | None = None,
         gemini_api_client: GeminiApiClient | None = None,
+        ollama_settings_manager: OllamaSettingsManager | None = None,
+        ollama_api_client: OllamaApiClient | None = None,
     ) -> None:
         self.db = db
         self.app_config = app_config
@@ -47,6 +51,8 @@ class InferenceEngine:
         self.gpt_api_client = gpt_api_client
         self.gemini_settings_manager = gemini_settings_manager
         self.gemini_api_client = gemini_api_client
+        self.ollama_settings_manager = ollama_settings_manager
+        self.ollama_api_client = ollama_api_client
         self._lock = threading.RLock()
         self._active_model_id: str | None = None
         self._active_model_record: ModelRecord | None = None
@@ -66,16 +72,11 @@ class InferenceEngine:
             merged_cfg = dict(record.config)
             merged_cfg.setdefault("device", self.app_config.default_device)
             merged_cfg.setdefault("task_type", record.task_type)
-            if record.adapter_type == AdapterType.GPT_VISION.value:
-                if self.gpt_settings_manager is not None:
-                    merged_cfg.setdefault("settings_manager", self.gpt_settings_manager)
-                if self.gpt_api_client is not None:
-                    merged_cfg.setdefault("api_client", self.gpt_api_client)
-            elif record.adapter_type == AdapterType.GEMINI_VISION.value:
-                if self.gemini_settings_manager is not None:
-                    merged_cfg.setdefault("settings_manager", self.gemini_settings_manager)
-                if self.gemini_api_client is not None:
-                    merged_cfg.setdefault("api_client", self.gemini_api_client)
+            if record.adapter_type == AdapterType.OLLAMA_VISION:
+                if self.ollama_settings_manager is not None:
+                    merged_cfg.setdefault("settings_manager", self.ollama_settings_manager)
+                if self.ollama_api_client is not None:
+                    merged_cfg.setdefault("api_client", self.ollama_api_client)
             if runtime_config:
                 merged_cfg.update(runtime_config)
 
@@ -160,7 +161,8 @@ class InferenceEngine:
                 kwargs["conf"] = conf
             if iou is not None:
                 kwargs["iou"] = iou
-            if adapter.adapter_type in {AdapterType.GPT_VISION, AdapterType.GEMINI_VISION}:
+            vision_adapters = {AdapterType.OLLAMA_VISION}
+            if adapter.adapter_type in vision_adapters:
                 if class_names is not None:
                     kwargs["class_names"] = class_names
                 if token is not None:
@@ -169,7 +171,7 @@ class InferenceEngine:
             raw_preds = adapter.predict(image_bgr, **kwargs)
             overrides = record.config.get("class_mapping", {})
             eff_source = record.name
-            if adapter.adapter_type == AdapterType.GPT_VISION and raw_preds:
+            if adapter.adapter_type in vision_adapters and raw_preds:
                 eff_source = str(raw_preds[0].metadata.get("model_source") or record.name)
             return adapter.normalize_output(
                 raw_preds,
@@ -248,7 +250,7 @@ class InferenceEngine:
                 kwargs["iou"] = iou
             overrides = record.config.get("class_mapping", {})
 
-            if adapter.adapter_type in {AdapterType.GPT_VISION, AdapterType.GEMINI_VISION}:
+            if adapter.adapter_type == AdapterType.OLLAMA_VISION:
                 if class_names is not None:
                     kwargs["class_names"] = class_names
                 if token is not None:

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+import math
 from pathlib import Path
 from typing import Any
 
 from app.core.annotation_types import ImageStatus
 from app.database.connection import DatabaseManager
 from app.database.repositories import AnnotationRepository, DatasetRepository, ImageRepository
+from app.modules.dataset_inspector.grouping import components, image_groups, near_pairs
 from app.utils.image_utils import probe_image
 
 
@@ -32,6 +34,7 @@ class InspectionReport:
     missing_label_images: list[str] = field(default_factory=list)
     empty_label_images: list[str] = field(default_factory=list)
     invalid_label_issues: list[dict[str, Any]] = field(default_factory=list)
+    leakage_groups: list[list[str]] = field(default_factory=list)
     total_annotations: int = 0
 
     def to_dict(self) -> dict[str, Any]:
@@ -51,6 +54,7 @@ class InspectionReport:
             "missing_label_images": self.missing_label_images,
             "empty_label_images": self.empty_label_images,
             "invalid_label_issues": self.invalid_label_issues,
+            "leakage_groups": self.leakage_groups,
             "total_annotations": self.total_annotations,
         }
 
@@ -75,6 +79,8 @@ class DatasetInspector:
         dhash_items: list[tuple[str, str]] = []
         resolution_counter: Counter[str] = Counter()
         split_counter: Counter[str] = Counter()
+        image_splits = {im.id: im.split for im in images}
+        image_names = {im.id: im.file_name for im in images}
         status_counter: Counter[str] = Counter()
         class_counter: Counter[str] = Counter()
         missing_labels: list[str] = []
@@ -104,9 +110,9 @@ class DatasetInspector:
                 heights.append(im.height)
                 resolution_counter[f"{im.width}x{im.height}"] += 1
                 if im.sha256:
-                    sha_groups[im.sha256].append(im.file_name)
+                    sha_groups[im.sha256].append(im.id)
                 if im.dhash:
-                    dhash_items.append((im.file_name, im.dhash))
+                    dhash_items.append((im.id, im.dhash))
 
             issue = im.metadata.get("label_issue")
             if issue == "missing_label":
@@ -139,6 +145,11 @@ class DatasetInspector:
         # Filter near_dups that are identical to exact_dups
         exact_sets = {frozenset(g) for g in exact_dups}
         near_dups = [g for g in near_dups if frozenset(g) not in exact_sets]
+        leakage_groups = [
+            [image_names[key] for key in group]
+            for group in image_groups([im for im in images if not im.is_corrupt])
+            if len({image_splits[key] for key in group} - {"unassigned"}) > 1
+        ]
 
         dim_summary = {
             "min_width": min(widths) if widths else 0,
@@ -155,8 +166,9 @@ class DatasetInspector:
             valid_images=len(images) - len(corrupt_files),
             corrupt_images=len(corrupt_files),
             corrupt_files=corrupt_files,
-            exact_duplicate_groups=exact_dups,
-            near_duplicate_groups=near_dups,
+            exact_duplicate_groups=[[image_names[key] for key in group] for group in exact_dups],
+            near_duplicate_groups=[[image_names[key] for key in group] for group in near_dups],
+            leakage_groups=leakage_groups,
             dimension_summary=dim_summary,
             split_counts=dict(split_counter),
             status_counts=dict(status_counter),
@@ -176,42 +188,33 @@ def _validate_annotation_geometry(
 ) -> list[str]:
     errors: list[str] = []
     if bbox is not None:
-        if len(bbox) != 4:
-            errors.append("Bounding box must have 4 coordinates")
+        if len(bbox) != 4 or not all(math.isfinite(value) for value in bbox):
+            errors.append("Bounding box must have 4 finite coordinates")
         else:
             x1, y1, x2, y2 = bbox
             if x2 <= x1 or y2 <= y1:
                 errors.append(f"Degenerate bounding box {bbox}")
             if width > 0 and height > 0:
-                if x1 < -1 or y1 < -1 or x2 > width + 1 or y2 > height + 1:
+                if x1 < 0 or y1 < 0 or x2 > width or y2 > height:
                     errors.append(f"Bounding box out of image bounds ({width}x{height})")
     if polygon is not None:
         for ring in polygon:
-            if len(ring) < 3:
-                errors.append("Polygon ring has fewer than 3 points")
+            if len(ring) < 3 or any(
+                len(point) != 2 or not all(math.isfinite(value) for value in point)
+                for point in ring
+            ):
+                errors.append("Polygon ring requires at least 3 finite coordinate pairs")
+                continue
+            if any(not (0 <= x <= width and 0 <= y <= height) for x, y in ring):
+                errors.append("Polygon coordinates are out of image bounds")
+            closed = [*ring, ring[0]]
+            area = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(closed, closed[1:]))
+            if abs(area) < 1e-6:
+                errors.append("Polygon ring has zero area")
     return errors
 
 
 def _find_near_duplicate_groups(items: list[tuple[str, str]], max_hamming: int = 4) -> list[list[str]]:
-    if len(items) < 2 or len(items) > 2000:
-        # Cap quadratic pairwise scan for very large datasets
-        return []
-    parsed = [(name, int(h, 16)) for name, h in items]
-    visited: set[int] = set()
-    groups: list[list[str]] = []
-    for i in range(len(parsed)):
-        if i in visited:
-            continue
-        name_i, hash_i = parsed[i]
-        group = [name_i]
-        for j in range(i + 1, len(parsed)):
-            if j in visited:
-                continue
-            name_j, hash_j = parsed[j]
-            if (hash_i ^ hash_j).bit_count() <= max_hamming:
-                group.append(name_j)
-                visited.add(j)
-        if len(group) > 1:
-            visited.add(i)
-            groups.append(group)
-    return groups
+    if max_hamming != 4:
+        raise ValueError("The perceptual hash index is configured for distance four.")
+    return [group for group in components((key for key, _ in items), near_pairs(items)) if len(group) > 1]

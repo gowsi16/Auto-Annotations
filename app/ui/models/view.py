@@ -36,7 +36,6 @@ from PySide6.QtWidgets import (
 from app.core.annotation_types import NormalizedAnnotation, TaskType
 from app.core.context import AppContext
 from app.core.exceptions import AutoAnnotationsError
-from app.modules.gpt_vision.gpt_settings import DEFAULT_GPT_MODEL_ID, VALID_DETAIL_LEVELS
 from app.modules.model_adapters.base import AdapterType
 from app.modules.model_adapters.factory import ModelAdapterFactory, inspect_weights_file
 from app.ui.theme import COLORS
@@ -59,7 +58,7 @@ class RegisterModelDialog(QDialog):
 
         w_row = QHBoxLayout()
         self.weights_edit = QLineEdit()
-        self.weights_edit.setPlaceholderText("Select .pt, .pth, or .onnx weights file (or api://openai/<model> for GPT Vision)...")
+        self.weights_edit.setPlaceholderText("Select .pt, .pth, or .onnx weights file...")
         self.browse_btn = QPushButton("Browse...")
         self.browse_btn.clicked.connect(self._browse_weights)
         w_row.addWidget(self.weights_edit, stretch=1)
@@ -67,8 +66,7 @@ class RegisterModelDialog(QDialog):
 
         self.name_edit = QLineEdit()
         self.adapter_combo = QComboBox()
-        self.adapter_combo.addItems(ModelAdapterFactory.supported_types())
-        self.adapter_combo.currentTextChanged.connect(self._on_adapter_changed)
+        self.adapter_combo.addItems([kind for kind in ModelAdapterFactory.supported_types() if kind != AdapterType.OLLAMA_VISION.value])
         self.task_combo = QComboBox()
         self.task_combo.addItems([t.value for t in TaskType])
         self.imgsz_spin = QSpinBox()
@@ -95,22 +93,6 @@ class RegisterModelDialog(QDialog):
         layout.addLayout(form)
         layout.addWidget(buttons)
         self._probed_classes: dict[str, str] = {}
-
-    def _on_adapter_changed(self, adapter_type: str) -> None:
-        is_gpt = adapter_type == AdapterType.GPT_VISION.value
-        self.browse_btn.setEnabled(not is_gpt)
-        self.imgsz_spin.setEnabled(not is_gpt)
-        if is_gpt:
-            if not self.weights_edit.text().strip() or not self.weights_edit.text().startswith("api://"):
-                self.weights_edit.setText(f"api://openai/{DEFAULT_GPT_MODEL_ID}")
-            if not self.name_edit.text().strip():
-                self.name_edit.setText("GPT Vision (OpenAI)")
-            idx = self.task_combo.findText(TaskType.DETECTION.value)
-            if idx >= 0:
-                self.task_combo.setCurrentIndex(idx)
-            self.probe_info_lbl.setText(
-                f"API vision provider using OpenAI Responses API (default model={DEFAULT_GPT_MODEL_ID})."
-            )
 
     def _browse_weights(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -149,18 +131,6 @@ class RegisterModelDialog(QDialog):
 
     def payload(self) -> dict[str, Any]:
         adapter = self.adapter_combo.currentText()
-        if adapter == AdapterType.GPT_VISION.value:
-            raw_uri = self.weights_edit.text().strip() or f"api://openai/{DEFAULT_GPT_MODEL_ID}"
-            model_id = raw_uri.rsplit("/", 1)[-1] if "/" in raw_uri else DEFAULT_GPT_MODEL_ID
-            return {
-                "name": self.name_edit.text().strip() or f"GPT Vision ({model_id})",
-                "weights_path": raw_uri,
-                "adapter_type": adapter,
-                "task_type": self.task_combo.currentText(),
-                "config": {"model_id": model_id, "detail_level": "auto"},
-                "notes": self.notes_edit.text().strip(),
-                "probe_capabilities": False,
-            }
         sz = int(self.imgsz_spin.value())
         cfg: dict[str, Any] = {"imgsz": sz, "input_size": [sz, sz]}
         if self._probed_classes:
@@ -193,9 +163,9 @@ class ModelsPage(QWidget):
 
         header = PageHeader(
             "AI Model Registry & Inference Sandbox",
-            "Register YOLO, SAM2, Custom PyTorch, ONNX, and GPT Vision providers without hardcoding weights.",
+            "Register local model weights and inspect the configured Qwen model.",
         )
-        scan_btn = QPushButton("Scan Models and GPT")
+        scan_btn = QPushButton("Scan Local Models")
         scan_btn.clicked.connect(self._scan_default_models)
         reg_btn = QPushButton("+ Register Model")
         reg_btn.setObjectName("PrimaryButton")
@@ -297,44 +267,6 @@ class ModelsPage(QWidget):
         right_layout.addWidget(self.cfg_editor)
         right_layout.addWidget(save_cfg_btn, alignment=Qt.AlignmentFlag.AlignLeft)
 
-        # GPT Vision Provider Quick Settings Panel (active when GPT Vision row is selected)
-        self.gpt_panel = QFrame()
-        self.gpt_panel.setObjectName("Card")
-        gpt_form = QFormLayout(self.gpt_panel)
-        gpt_form.setContentsMargins(10, 10, 10, 10)
-        gpt_form.setSpacing(6)
-        gpt_hdr = QLabel("GPT Vision API Provider Settings")
-        gpt_hdr.setObjectName("SectionTitle")
-        self.gpt_model_edit = QLineEdit(DEFAULT_GPT_MODEL_ID)
-        self.gpt_detail_combo = QComboBox()
-        self.gpt_detail_combo.addItems(list(VALID_DETAIL_LEVELS))
-        self.gpt_max_batch_spin = QSpinBox()
-        self.gpt_max_batch_spin.setRange(1, 100)
-        self.gpt_max_batch_spin.setValue(10)
-        self.gpt_timeout_spin = QSpinBox()
-        self.gpt_timeout_spin.setRange(5, 600)
-        self.gpt_timeout_spin.setSuffix(" s")
-        self.gpt_timeout_spin.setValue(60)
-        self.gpt_retry_spin = QSpinBox()
-        self.gpt_retry_spin.setRange(0, 6)
-        self.gpt_retry_spin.setValue(2)
-        self.gpt_prompt_edit = QLineEdit()
-        self.gpt_prompt_edit.setPlaceholderText("Optional domain prompt guidance for GPT Vision...")
-        save_gpt_btn = QPushButton("Save GPT Provider Config")
-        save_gpt_btn.setObjectName("SuccessButton")
-        save_gpt_btn.clicked.connect(self._save_gpt_provider_config)
-
-        gpt_form.addRow(gpt_hdr)
-        gpt_form.addRow("GPT Model ID", self.gpt_model_edit)
-        gpt_form.addRow("Image Detail Level", self.gpt_detail_combo)
-        gpt_form.addRow("Max Images / Batch", self.gpt_max_batch_spin)
-        gpt_form.addRow("Request Timeout", self.gpt_timeout_spin)
-        gpt_form.addRow("Retry Count", self.gpt_retry_spin)
-        gpt_form.addRow("Prompt Instructions", self.gpt_prompt_edit)
-        gpt_form.addRow("", save_gpt_btn)
-        self.gpt_panel.setVisible(False)
-        right_layout.addWidget(self.gpt_panel)
-
         right_layout.addLayout(test_hdr)
         right_layout.addWidget(self.test_preview_lbl, stretch=1)
         right_layout.addWidget(self.test_output_txt)
@@ -357,10 +289,8 @@ class ModelsPage(QWidget):
             self.models_table.setItem(r, 0, name_item)
             self.models_table.setItem(r, 1, QTableWidgetItem(m.adapter_type))
             self.models_table.setItem(r, 2, QTableWidgetItem(m.task_type))
-            if m.adapter_type == AdapterType.GPT_VISION.value:
-                st_txt = "API Key Ready" if self.ctx.gpt_settings_manager.has_api_key() else "API Key Required"
-            elif m.adapter_type == AdapterType.GEMINI_VISION.value:
-                st_txt = "API Key Ready" if self.ctx.gemini_settings_manager.has_api_key() else "API Key Required"
+            if m.adapter_type == AdapterType.OLLAMA_VISION.value:
+                st_txt = f"Local Ollama ({self.ctx.ollama_settings_manager.load().base_url})"
             else:
                 st_txt = "Available" if m.is_available else "Missing File"
             self.models_table.setItem(r, 3, QTableWidgetItem(st_txt))
@@ -380,7 +310,6 @@ class ModelsPage(QWidget):
     def _on_model_selected(self, row: int, _c: int, _pr: int, _pc: int) -> None:
         if row < 0:
             self._selected_model_id = None
-            self.gpt_panel.setVisible(False)
             return
         item = self.models_table.item(row, 0)
         if not item:
@@ -388,49 +317,6 @@ class ModelsPage(QWidget):
         self._selected_model_id = str(item.data(Qt.ItemDataRole.UserRole))
         rec = self.ctx.model_registry.get_model(self._selected_model_id)
         self.cfg_editor.setPlainText(json.dumps(rec.config, indent=2))
-        is_gpt = rec.adapter_type == AdapterType.GPT_VISION.value
-        self.gpt_panel.setVisible(is_gpt)
-        if is_gpt:
-            g = self.ctx.gpt_settings_manager.load()
-            self.gpt_model_edit.setText(str(rec.config.get("model_id", g.model_id)))
-            d_idx = self.gpt_detail_combo.findText(str(rec.config.get("detail_level", g.detail_level)))
-            if d_idx >= 0:
-                self.gpt_detail_combo.setCurrentIndex(d_idx)
-            self.gpt_max_batch_spin.setValue(int(rec.config.get("max_images_per_batch", g.max_images_per_batch)))
-            self.gpt_timeout_spin.setValue(int(float(rec.config.get("request_timeout_sec", g.request_timeout_sec))))
-            self.gpt_retry_spin.setValue(int(rec.config.get("retry_count", g.retry_count)))
-            self.gpt_prompt_edit.setText(str(rec.config.get("custom_instructions", g.custom_instructions)))
-
-    def _save_gpt_provider_config(self) -> None:
-        if not self._selected_model_id:
-            return
-        rec = self.ctx.model_registry.get_model(self._selected_model_id)
-        g = self.ctx.gpt_settings_manager.load()
-        g.model_id = self.gpt_model_edit.text().strip() or DEFAULT_GPT_MODEL_ID
-        g.detail_level = self.gpt_detail_combo.currentText()
-        g.max_images_per_batch = int(self.gpt_max_batch_spin.value())
-        g.request_timeout_sec = float(self.gpt_timeout_spin.value())
-        g.retry_count = int(self.gpt_retry_spin.value())
-        g.custom_instructions = self.gpt_prompt_edit.text().strip()
-        saved_g = self.ctx.gpt_settings_manager.save(g)
-
-        rec.config.update(
-            {
-                "model_id": saved_g.model_id,
-                "detail_level": saved_g.detail_level,
-                "max_images_per_batch": saved_g.max_images_per_batch,
-                "request_timeout_sec": saved_g.request_timeout_sec,
-                "retry_count": saved_g.retry_count,
-                "custom_instructions": saved_g.custom_instructions,
-            }
-        )
-        rec.weights_path = f"api://openai/{saved_g.model_id}"
-        self.ctx.model_registry.update_model(rec)
-        self.cfg_editor.setPlainText(json.dumps(rec.config, indent=2))
-        self.ctx.signals.models_updated.emit()
-        self.ctx.signals.settings_updated.emit()
-        QMessageBox.information(self, "GPT Provider Saved", f"Updated GPT Vision configuration ({saved_g.model_id}).")
-
     def _register_model(self) -> None:
         dlg = RegisterModelDialog(self)
         if dlg.exec() != QDialog.DialogCode.Accepted:

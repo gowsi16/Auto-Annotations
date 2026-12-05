@@ -45,9 +45,10 @@ from app.database.repositories import (
 )
 from app.modules.class_manager.service import ClassManager
 from app.modules.gpt_vision.gpt_cost_tracker import GptCostTracker
-from app.modules.gpt_vision.gpt_settings import DEFAULT_GPT_MODEL_ID, GptSettingsManager
+from app.modules.gpt_vision.gpt_settings import GptSettingsManager
 from app.modules.inference_engine.service import InferenceEngine
 from app.modules.model_adapters.base import AdapterType
+from app.modules.ollama_vision.ollama_settings import DEFAULT_OLLAMA_MODEL_ID
 from app.modules.post_processor.service import PostProcessConfig, PostProcessor
 from app.modules.refinement_engine.service import RefinementEngine
 from app.utils.file_utils import atomic_write_text
@@ -241,8 +242,10 @@ class AnnotationEngine:
             if project_classes and "class_names" not in gpt_runtime_cfg:
                 gpt_runtime_cfg["class_names"] = project_classes
             adapter = self.inference_engine.load_model(job.model_id, runtime_config=gpt_runtime_cfg or None)
-            is_gemini = adapter.adapter_type == AdapterType.GEMINI_VISION
-            is_vision_api = adapter.adapter_type in {AdapterType.GPT_VISION, AdapterType.GEMINI_VISION}
+            vision_adapter_map = {
+                AdapterType.OLLAMA_VISION: ("ollama", self.inference_engine.ollama_settings_manager, DEFAULT_OLLAMA_MODEL_ID),
+            }
+            is_vision_api = adapter.adapter_type in vision_adapter_map
 
             if task_type == TaskType.SEGMENTATION and refinement_model_id:
                 sam_rec = self.inference_engine.registry.get_model(refinement_model_id)
@@ -262,12 +265,10 @@ class AnnotationEngine:
                         "Project has no classes defined. Add classes before running Vision API detection."
                     )
                 auto_register_classes = False
-                if is_gemini and self.inference_engine.gemini_settings_manager is not None:
-                    gem_cfg = self.inference_engine.gemini_settings_manager.load()
-                    max_v_batch = int(gpt_runtime_cfg.get("max_images_per_batch", gem_cfg.max_images_per_batch))
-                else:
-                    gpt_cfg = self.gpt_settings_manager.load()
-                    max_v_batch = int(gpt_runtime_cfg.get("max_images_per_batch", gpt_cfg.max_images_per_batch))
+                prov_name, mgr_for_prov, def_v_mid = vision_adapter_map[adapter.adapter_type]
+                prov_cfg = mgr_for_prov.load() if mgr_for_prov is not None else None
+                cfg_max_batch = prov_cfg.max_images_per_batch if prov_cfg is not None else 1
+                max_v_batch = int(gpt_runtime_cfg.get("max_images_per_batch", cfg_max_batch))
                 batch_size = max(1, min(batch_size, max_v_batch))
                 if "confidence_thresholds" not in cfg and "conf" not in cfg:
                     pp_cfg.default_confidence = 0.0
@@ -298,13 +299,9 @@ class AnnotationEngine:
             pending_items = self.job_repo.list_pending_items(job_id)
 
             if is_vision_api:
-                # Commit after each Vision API image so mid-batch cancellation/resumption never loses paid API responses
-                prov_name = "gemini" if is_gemini else "openai"
-                default_v_model = (
-                    (self.inference_engine.gemini_settings_manager.load().model_id if self.inference_engine.gemini_settings_manager else "gemini-3.8-flash")
-                    if is_gemini
-                    else (self.gpt_settings_manager.load().model_id or DEFAULT_GPT_MODEL_ID)
-                )
+                # Commit after each Vision API image so mid-batch cancellation/resumption never loses responses
+                prov_name, mgr_for_prov, def_v_mid = vision_adapter_map[adapter.adapter_type]
+                default_v_model = (mgr_for_prov.load().model_id if mgr_for_prov is not None else def_v_mid) or def_v_mid
                 eff_model_name = str(gpt_runtime_cfg.get("model_id") or default_v_model)
                 total_pending = len(pending_items)
                 for chunk_start in range(0, total_pending, batch_size):

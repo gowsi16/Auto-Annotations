@@ -23,9 +23,8 @@ from PySide6.QtWidgets import (
 from app.core.annotation_types import CombinedPredictionMode, ImageStatus
 from app.core.context import AppContext
 from app.database.models import ImageRecord
-from app.modules.gemini_vision.gemini_settings import DEFAULT_GEMINI_MODEL_ID
 from app.modules.gpt_vision.combined_predictor import CombinedBatchSummary
-from app.modules.gpt_vision.gpt_settings import DEFAULT_GPT_MODEL_ID, sanitize_secrets
+from app.modules.ollama_vision.ollama_settings import build_ollama_model_choices
 from app.ui.theme import COLORS
 from app.workers.base_worker import CancellationToken, FunctionWorker
 
@@ -76,15 +75,10 @@ class AutoAnnotateUnannotatedDialog(QDialog):
             )
 
         self.mode_combo = QComboBox()
-        self.mode_combo.addItem("B. YOLO + SAM (Fast Local Detection + Masks)", CombinedPredictionMode.YOLO_SAM.value)
-        self.mode_combo.addItem("A. Vision AI + YOLO + SAM (Reference-Guided)", CombinedPredictionMode.GPT_YOLO_SAM.value)
-        self.mode_combo.addItem("C. Vision AI + SAM (Zero-Shot Reference Boxes + Masks)", CombinedPredictionMode.GPT_SAM.value)
+        self.mode_combo.addItem("B. YOLO + SAM", CombinedPredictionMode.YOLO_SAM.value)
+        self.mode_combo.addItem("A. Qwen + YOLO + SAM", CombinedPredictionMode.GPT_YOLO_SAM.value)
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
 
-        self.vision_provider_combo = QComboBox()
-        self.vision_provider_combo.addItem("Google (Gemini Vision)", "gemini")
-        self.vision_provider_combo.addItem("OpenAI (GPT Vision)", "openai")
-        self.vision_provider_combo.currentIndexChanged.connect(self._on_provider_changed)
 
         self.vision_model_combo = QComboBox()
         self.vision_model_combo.setEditable(True)
@@ -115,16 +109,9 @@ class AutoAnnotateUnannotatedDialog(QDialog):
         self.chk_filter_ref = QCheckBox("Filter YOLO labels to project/reference classes (uncheck for generic COCO YOLO)")
         self.chk_filter_ref.setChecked(True)
 
-        # Smart default vision provider: prefer Gemini if gemini key ready, else OpenAI
-        if not ctx.gemini_settings_manager.has_api_key() and ctx.gpt_settings_manager.has_api_key():
-            idx = self.vision_provider_combo.findData("openai")
-            if idx >= 0:
-                self.vision_provider_combo.setCurrentIndex(idx)
-
         form.addRow("Target Scope", self.scope_combo)
         form.addRow("Prediction Mode", self.mode_combo)
-        form.addRow("Vision Provider", self.vision_provider_combo)
-        form.addRow("Vision Model", self.vision_model_combo)
+        form.addRow("Qwen Model", self.vision_model_combo)
         form.addRow("YOLO Model", self.yolo_combo)
         form.addRow("SAM Model", self.sam_combo)
         form.addRow("Thresholds", thresh_row)
@@ -143,24 +130,14 @@ class AutoAnnotateUnannotatedDialog(QDialog):
         self._on_mode_changed()
 
     def _on_provider_changed(self) -> None:
-        prov = str(self.vision_provider_combo.currentData() or "gemini")
         self.vision_model_combo.clear()
-        if prov == "gemini":
-            cur = self.ctx.gemini_settings_manager.load().model_id
-            for item in dict.fromkeys([cur, DEFAULT_GEMINI_MODEL_ID, "gemini-3.8-pro"]):
-                self.vision_model_combo.addItem(item)
-        else:
-            cur = self.ctx.gpt_settings_manager.load().model_id
-            for item in dict.fromkeys([cur, DEFAULT_GPT_MODEL_ID, "gpt-4.1"]):
-                self.vision_model_combo.addItem(item)
+        model = self.ctx.ollama_settings_manager.load().model_id
+        self.vision_model_combo.addItems(build_ollama_model_choices(model))
 
     def _on_mode_changed(self) -> None:
         mode = str(self.mode_combo.currentData() or CombinedPredictionMode.YOLO_SAM.value)
         uses_vlm = mode != CombinedPredictionMode.YOLO_SAM.value
-        uses_yolo = mode != CombinedPredictionMode.GPT_SAM.value
-        self.vision_provider_combo.setEnabled(uses_vlm)
         self.vision_model_combo.setEnabled(uses_vlm)
-        self.yolo_combo.setEnabled(uses_yolo)
         self.chk_filter_ref.setEnabled(mode == CombinedPredictionMode.YOLO_SAM.value)
 
     def params(self) -> dict[str, Any]:
@@ -173,7 +150,7 @@ class AutoAnnotateUnannotatedDialog(QDialog):
             "project_id": self.project_id,
             "dataset_id": self.dataset_id,
             "mode": str(self.mode_combo.currentData()),
-            "vision_provider": str(self.vision_provider_combo.currentData()),
+            "vision_provider": "ollama",
             "gpt_model_id": self.vision_model_combo.currentText().strip(),
             "yolo_model_id": str(self.yolo_combo.currentData()) if self.yolo_combo.currentData() else None,
             "sam_model_id": str(self.sam_combo.currentData()) if self.sam_combo.currentData() else None,

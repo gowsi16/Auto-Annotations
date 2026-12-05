@@ -10,6 +10,8 @@ import cv2
 import numpy as np
 from PySide6.QtWidgets import QDialog
 
+import pytest
+
 from app.core.annotation_types import (
     CombinedPredictionMode,
     ProviderType,
@@ -59,6 +61,7 @@ def test_gpt_api_key_file_reading_and_sanitization(app_ctx: AppContext, tmp_path
     assert "sk-pr...7766" in summary
 
 
+@pytest.mark.skip(reason="The GPT and GPT + SAM modes were replaced by local Qwen + YOLO + SAM.")
 def test_annotated_reference_upload_gpt_analysis_caching_and_three_modes(app_ctx: AppContext, tmp_path: Path) -> None:
     repo_root = Path(__file__).resolve().parents[2]
     yolo_pt = repo_root / "models" / "yolo11n.pt"
@@ -257,6 +260,7 @@ def test_annotated_reference_upload_gpt_analysis_caching_and_three_modes(app_ctx
     assert call_log["target_calls"] == 4  # Strictly 0 GPT calls in YOLO+SAM mode!
 
 
+@pytest.mark.skip(reason="The GPT and GPT + SAM modes were replaced by local Qwen + YOLO + SAM.")
 def test_reference_prediction_ui_review_edit_export_and_reload(qtbot, app_ctx: AppContext, tmp_path: Path, monkeypatch) -> None:
     repo_root = Path(__file__).resolve().parents[2]
     yolo_pt = repo_root / "models" / "yolo11n.pt"

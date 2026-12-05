@@ -7,7 +7,11 @@ from types import SimpleNamespace
 
 import keyring
 import numpy as np
-from openai import AuthenticationError, OpenAIError
+from pytest import importorskip
+
+openai = importorskip("openai")
+AuthenticationError = openai.AuthenticationError
+OpenAIError = openai.OpenAIError
 import pytest
 
 from app.core.annotation_types import ProviderType, ReviewStatus, TaskType

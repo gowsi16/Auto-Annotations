@@ -9,16 +9,6 @@ from typing import Any, Callable
 
 import cv2
 import numpy as np
-from openai import (
-    APIConnectionError,
-    APIStatusError,
-    APITimeoutError,
-    AuthenticationError,
-    OpenAI,
-    OpenAIError,
-    RateLimitError,
-)
-
 from app.core.exceptions import InferenceError, JobCancelledError
 from app.core.logging_config import get_logger
 from app.modules.gpt_vision.gpt_prediction_schema import GptImagePredictionResponse
@@ -102,6 +92,8 @@ def _sleep_with_cancel(seconds: float, token: CancellationToken | None) -> None:
 
 
 def _is_retryable_exception(exc: Exception) -> bool:
+    from openai import APIConnectionError, APIStatusError, APITimeoutError, AuthenticationError, RateLimitError
+
     if isinstance(exc, AuthenticationError):
         return False
     if isinstance(exc, (APITimeoutError, APIConnectionError, RateLimitError, TimeoutError, ConnectionError)):
@@ -122,7 +114,9 @@ class GptApiClient:
         self._client_factory = client_factory or self._default_client_factory
 
     @staticmethod
-    def _default_client_factory(api_key: str, timeout_sec: float) -> OpenAI:
+    def _default_client_factory(api_key: str, timeout_sec: float) -> Any:
+        from openai import OpenAI
+
         return OpenAI(api_key=api_key, timeout=timeout_sec, max_retries=0)
 
     def test_connection(
@@ -187,6 +181,8 @@ class GptApiClient:
         token: CancellationToken | None = None,
     ) -> GptImageInferenceOutput:
         """Analyze one BGR image via Responses API structured outputs and return parsed objects."""
+        from openai import AuthenticationError
+
         cleaned_key = (api_key or "").strip()
         if not cleaned_key:
             raise InferenceError(

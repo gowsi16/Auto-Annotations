@@ -32,6 +32,7 @@ class YoloSegmentationFormatAdapter(BaseFormatAdapter):
         split_counts: Counter[str] = Counter()
         class_counts: Counter[str] = Counter()
         seen_splits: set[str] = set()
+        stems_by_split: dict[str, set[str]] = {}
 
         for im in ctx.images:
             src_img = Path(im.file_path)
@@ -48,7 +49,9 @@ class YoloSegmentationFormatAdapter(BaseFormatAdapter):
             img_dir.mkdir(parents=True, exist_ok=True)
             lbl_dir.mkdir(parents=True, exist_ok=True)
 
-            out_img_name = _unique_stem_name(img_dir, src_img.name, im.id[:6])
+            if split not in stems_by_split:
+                stems_by_split[split] = {item.stem.casefold() for item in img_dir.iterdir()}
+            out_img_name = _unique_stem_name(img_dir, src_img.name, im.id[:6], stems_by_split[split])
             dst_img = img_dir / out_img_name
             shutil.copy2(src_img, dst_img)
 

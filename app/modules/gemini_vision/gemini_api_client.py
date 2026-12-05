@@ -58,7 +58,9 @@ class GeminiApiClient:
     def _default_client_factory(api_key: str) -> Any:
         from google import genai
 
-        return genai.Client(api_key=api_key)
+        cleaned = (api_key or "").strip()
+        # AI Studio keys may begin with either 'AIza...' or 'AQ....'; force Developer API (vertexai=False)
+        return genai.Client(vertexai=False, api_key=cleaned)
 
     def test_connection(
         self,
@@ -164,10 +166,20 @@ class GeminiApiClient:
                 last_exc = exc
                 safe = sanitize_secrets(str(exc), (cleaned_key,))
                 low = safe.lower()
+                is_dns = (
+                    "getaddrinfo failed" in low
+                    or "name or service not known" in low
+                    or "temporary failure in name resolution" in low
+                )
                 is_auth = "api_key" in low or "permission" in low or "401" in low or "403" in low
-                can_retry = (not is_auth) and attempt < (max_attempts - 1)
+                can_retry = (not is_auth) and (not is_dns) and attempt < (max_attempts - 1)
                 logger.warning("Gemini API error (attempt %d/%d, retry=%s): %s", attempt + 1, max_attempts, can_retry, safe)
                 if not can_retry:
+                    if is_dns:
+                        raise InferenceError(
+                            f"Cannot reach Google Gemini API ({safe}). Check your internet/DNS connection, "
+                            "or switch Prediction Method to an offline local mode (YOLO Detection, YOLO Segmentation, or YOLO + SAM)."
+                        ) from exc
                     raise InferenceError(f"Gemini Vision API failed: {safe}") from exc
                 _sleep_with_cancel(min(0.5 * (2**attempt), 5.0), token)
 

@@ -18,6 +18,7 @@ from app.formats.base import (
 from app.formats.yolo_detection import _unique_stem_name
 from app.utils.file_utils import atomic_write_text
 from app.utils.geometry import bbox_from_polygon
+import yaml
 
 
 class CocoFormatAdapter(BaseFormatAdapter):
@@ -50,6 +51,7 @@ class CocoFormatAdapter(BaseFormatAdapter):
 
             coco_images = []
             coco_annotations = []
+            stems = {item.stem.casefold() for item in img_dir.iterdir()}
 
             for im in split_images:
                 src_img = Path(im.file_path)
@@ -57,7 +59,7 @@ class CocoFormatAdapter(BaseFormatAdapter):
                     report.warnings.append(f"Skipped invalid/missing image: {im.file_name}")
                     continue
 
-                out_name = _unique_stem_name(img_dir, src_img.name, im.id[:6])
+                out_name = _unique_stem_name(img_dir, src_img.name, im.id[:6], stems)
                 shutil.copy2(src_img, img_dir / out_name)
 
                 cur_img_id = img_uid
@@ -109,6 +111,15 @@ class CocoFormatAdapter(BaseFormatAdapter):
                                 for pt in ring:
                                     flat.extend([round(float(pt[0]), 2), round(float(pt[1]), 2)])
                                 seg_lists.append(flat)
+                    if self.format_name == "coco_segmentation" and not seg_lists:
+                        raise FormatError(f"{im.file_name}: annotation {ann.id} has no segmentation polygon.")
+                    if self.format_name == "coco_detection":
+                        seg_lists = []
+                    area = sum(abs(sum(
+                        ring[index] * ring[(index + 3) % len(ring)]
+                        - ring[(index + 2) % len(ring)] * ring[index + 1]
+                        for index in range(0, len(ring), 2)
+                    )) / 2 for ring in seg_lists) if seg_lists else w * h
 
                     coco_annotations.append(
                         {
@@ -116,7 +127,7 @@ class CocoFormatAdapter(BaseFormatAdapter):
                             "image_id": cur_img_id,
                             "category_id": name_to_idx[ann.class_name] + 1,
                             "bbox": [round(x1, 2), round(y1, 2), round(w, 2), round(h, 2)],
-                            "area": round(w * h, 2),
+                            "area": round(area, 2),
                             "segmentation": seg_lists,
                             "iscrowd": 0,
                         }
@@ -138,4 +149,20 @@ class CocoFormatAdapter(BaseFormatAdapter):
 
         report.split_image_counts = dict(split_counts)
         report.class_counts = dict(class_counts)
+        classes_path = ctx.output_dir / "classes.txt"
+        yaml_path = ctx.output_dir / "data.yaml"
+        atomic_write_text(classes_path, "\n".join(export_names.values()) + "\n")
+        atomic_write_text(yaml_path, yaml.safe_dump({
+            "format": self.format_name, "names": export_names,
+            **{split: f"annotations/instances_{split}.json" for split in split_counts},
+        }))
+        report.generated_files.extend([str(classes_path), str(yaml_path)])
         return report
+
+
+class CocoDetectionFormatAdapter(CocoFormatAdapter):
+    format_name = "coco_detection"
+
+
+class CocoSegmentationFormatAdapter(CocoFormatAdapter):
+    format_name = "coco_segmentation"

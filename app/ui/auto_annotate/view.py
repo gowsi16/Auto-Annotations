@@ -40,23 +40,17 @@ from app.core.annotation_types import (
 from app.core.context import AppContext
 from app.core.exceptions import AutoAnnotationsError
 from app.database.models import AnnotationJob
-from app.modules.gemini_vision.gemini_settings import DEFAULT_GEMINI_MODEL_ID
 from app.modules.gpt_vision.combined_predictor import CombinedBatchSummary
-from app.modules.gpt_vision.gpt_settings import DEFAULT_GPT_MODEL_ID, sanitize_secrets
+from app.modules.gpt_vision.gpt_settings import sanitize_secrets
 from app.modules.model_adapters.base import AdapterType
+from app.modules.ollama_vision.ollama_settings import DEFAULT_OLLAMA_MODEL_ID, build_ollama_model_choices
 from app.ui.theme import COLORS
 from app.ui.widgets.common import PageHeader
 from app.workers.base_worker import CancellationToken, FunctionWorker
 
 PREDICTION_METHODS: tuple[tuple[str, str], ...] = (
-    ("yolo_detection", "YOLO Detection (Local • Fast Bounding Boxes)"),
-    ("yolo_segmentation", "YOLO Segmentation (Local • Polygons / Masks)"),
-    ("yolo_sam", "YOLO + SAM (Local • YOLO Boxes + SAM Refinement)"),
-    ("gpt_yolo_sam", "GPT + YOLO + SAM (Reference-Guided + OpenAI Vision)"),
-    ("gemini_yolo_sam", "Gemini + YOLO + SAM (Reference-Guided + Gemini Vision)"),
-    ("gpt_vision", "GPT Vision (OpenAI Cloud Detection)"),
-    ("gemini_vision", "Gemini Vision (Google Cloud Detection)"),
-    ("vision_sam", "GPT / Gemini + SAM (Pure Vision + SAM Masks)"),
+    ("ollama_yolo_sam", "A. Qwen + YOLO + SAM"),
+    ("yolo_sam", "B. YOLO + SAM"),
 )
 
 _LAST_CONFIG_SETTING_KEY = "v2_auto_annotate_last_config"
@@ -141,7 +135,7 @@ class AutoAnnotatePage(QWidget):
         self.tgt_dataset_combo = QComboBox()
         self.tgt_dataset_combo.currentIndexChanged.connect(self._on_target_dataset_changed)
         self.task_combo = QComboBox()
-        self.task_combo.addItems([TaskType.DETECTION.value, TaskType.SEGMENTATION.value])
+        self.task_combo.addItems([TaskType.SEGMENTATION.value, TaskType.DETECTION.value])
         self.task_combo.currentIndexChanged.connect(self._save_last_config)
 
         self.method_combo = QComboBox()
@@ -183,14 +177,10 @@ class AutoAnnotatePage(QWidget):
         adv_grid.setContentsMargins(12, 10, 12, 10)
         adv_grid.setSpacing(8)
 
-        self.vision_provider_combo = QComboBox()
-        self.vision_provider_combo.addItem("OpenAI GPT Vision", "openai")
-        self.vision_provider_combo.addItem("Google Gemini Vision", "gemini")
-        self.vision_provider_combo.currentIndexChanged.connect(self._on_adv_vision_provider_changed)
 
         self.vision_model_combo = QComboBox()
         self.vision_model_combo.setEditable(True)
-        self.vision_model_combo.addItems([DEFAULT_GPT_MODEL_ID, "gpt-4.1", "gpt-4o", DEFAULT_GEMINI_MODEL_ID, "gemini-2.5-pro"])
+        self.vision_model_combo.addItems(build_ollama_model_choices(self.ctx.ollama_settings_manager.load().model_id))
 
         self.yolo_combo = QComboBox()
         self.sam_combo = QComboBox()
@@ -226,18 +216,14 @@ class AutoAnnotatePage(QWidget):
 
         self.filter_classes_chk = QCheckBox("Filter predictions to active Project / Reference classes")
         self.filter_classes_chk.setChecked(True)
-        self.sam_refine_chk = QCheckBox("Enable SAM mask refinement when supported")
-        self.sam_refine_chk.setChecked(True)
 
         self.class_filter_edit = QLineEdit()
         self.class_filter_edit.setPlaceholderText("Optional comma-separated class subset (blank = all project classes)")
         self.per_class_edit = QLineEdit("{}")
         self.per_class_edit.setPlaceholderText('Per-class confidence JSON, e.g. {"defect": 0.4}')
 
-        adv_grid.addWidget(QLabel("Vision Provider:"), 0, 0)
-        adv_grid.addWidget(self.vision_provider_combo, 0, 1)
-        adv_grid.addWidget(QLabel("Vision Model:"), 0, 2)
-        adv_grid.addWidget(self.vision_model_combo, 0, 3)
+        adv_grid.addWidget(QLabel("Qwen Model:"), 0, 0)
+        adv_grid.addWidget(self.vision_model_combo, 0, 1, 1, 3)
 
         adv_grid.addWidget(QLabel("YOLO Model:"), 1, 0)
         adv_grid.addWidget(self.yolo_combo, 1, 1)
@@ -268,7 +254,6 @@ class AutoAnnotatePage(QWidget):
         adv_grid.addWidget(self.per_class_edit, 6, 1, 1, 3)
 
         adv_grid.addWidget(self.filter_classes_chk, 7, 0, 1, 2)
-        adv_grid.addWidget(self.sam_refine_chk, 7, 2, 1, 2)
         cfg_layout.addWidget(self.adv_panel)
 
         # Action Controls Row
@@ -458,9 +443,12 @@ class AutoAnnotatePage(QWidget):
         self.sam_combo.clear()
         self.sam_combo.addItem("(None)", None)
 
+        sam_models = self.ctx.combined_predictor.list_available_sam_models()
+        # Prefer fast sam2.1_hiera_tiny first as default beginner refiner
+        sam_models.sort(key=lambda m: (0 if "tiny" in m.name.lower() else 1, m.name.lower()))
         for m in self.ctx.combined_predictor.list_available_yolo_models():
             self.yolo_combo.addItem(f"{m.name} ({m.task_type})", m.id)
-        for m in self.ctx.combined_predictor.list_available_sam_models():
+        for m in sam_models:
             self.sam_combo.addItem(f"{m.name} ({m.adapter_type})", m.id)
 
         if prev_yolo:
@@ -471,6 +459,9 @@ class AutoAnnotatePage(QWidget):
             idx = self.sam_combo.findData(prev_sam)
             if idx >= 0:
                 self.sam_combo.setCurrentIndex(idx)
+        elif sam_models:
+            # Auto-select best default SAM model so beginner '+ SAM' modes work immediately
+            self.sam_combo.setCurrentIndex(1)
 
     def _on_ref_dataset_changed(self) -> None:
         if not self._loading_ui:
@@ -483,59 +474,19 @@ class AutoAnnotatePage(QWidget):
             if ds_id:
                 self.ctx.active_dataset_id = ds_id
 
-    def _on_adv_vision_provider_changed(self) -> None:
-        prov = str(self.vision_provider_combo.currentData() or "openai")
-        self.vision_model_combo.blockSignals(True)
-        self.vision_model_combo.clear()
-        if prov == "gemini":
-            self.vision_model_combo.addItems([DEFAULT_GEMINI_MODEL_ID, "gemini-3.8-pro", "gemini-2.5-pro"])
-        else:
-            self.vision_model_combo.addItems([DEFAULT_GPT_MODEL_ID, "gpt-4.1", "gpt-4o"])
-        self.vision_model_combo.blockSignals(False)
-        self._refresh_api_status()
-        self._save_last_config()
-
     def _on_method_changed(self) -> None:
-        method = str(self.method_combo.currentData() or "yolo_detection")
-        if method in {"yolo_segmentation", "yolo_sam", "gpt_yolo_sam", "gemini_yolo_sam", "vision_sam"}:
-            self.task_combo.setCurrentText(TaskType.SEGMENTATION.value)
-        elif method in {"yolo_detection", "gpt_vision", "gemini_vision"}:
-            self.task_combo.setCurrentText(TaskType.DETECTION.value)
-
-        if method in {"gemini_vision", "gemini_yolo_sam"}:
-            idx = self.vision_provider_combo.findData("gemini")
-            if idx >= 0:
-                self.vision_provider_combo.setCurrentIndex(idx)
-        elif method in {"gpt_vision", "gpt_yolo_sam"}:
-            idx = self.vision_provider_combo.findData("openai")
-            if idx >= 0:
-                self.vision_provider_combo.setCurrentIndex(idx)
-
+        if not self.sam_combo.currentData() and self.sam_combo.count() > 1:
+            self.sam_combo.setCurrentIndex(1)
         self._refresh_api_status()
         self._save_last_config()
 
     def _refresh_api_status(self) -> None:
-        method = str(self.method_combo.currentData() or "yolo_detection")
-        if method in {"yolo_detection", "yolo_segmentation", "yolo_sam"}:
-            self.api_status_lbl.setText("Local Mode: Works offline with zero cloud API key required")
-            self.api_status_lbl.setStyleSheet(f"color: {COLORS['emerald']}; font-weight: 600; background: transparent;")
-            return
+        uses_qwen = self.method_combo.currentData() == "ollama_yolo_sam"
+        self.vision_model_combo.setEnabled(uses_qwen)
+        self.api_status_lbl.setVisible(uses_qwen)
+        if uses_qwen:
+            self.api_status_lbl.setText(self.ctx.ollama_settings_manager.status_summary())
 
-        prov = str(self.vision_provider_combo.currentData() or "openai")
-        if "gemini" in method or (method == "vision_sam" and prov == "gemini"):
-            has_key = self.ctx.gemini_settings_manager.has_api_key()
-            summary = self.ctx.gemini_settings_manager.key_source_summary()
-            color = COLORS["emerald"] if has_key else COLORS["accent"]
-            self.api_status_lbl.setText(f"Gemini Vision: {summary}")
-            self.api_status_lbl.setStyleSheet(f"color: {color}; font-weight: 600; background: transparent;")
-        else:
-            has_key = self.ctx.gpt_settings_manager.has_api_key()
-            summary = self.ctx.gpt_settings_manager.key_source_summary()
-            color = COLORS["emerald"] if has_key else COLORS["accent"]
-            self.api_status_lbl.setText(f"OpenAI GPT Vision: {summary}")
-            self.api_status_lbl.setStyleSheet(f"color: {color}; font-weight: 600; background: transparent;")
-
-    # ── Last Config Persistence ──────────────────────────────────────────────────
     def _save_last_config(self) -> None:
         if self._loading_ui:
             return
@@ -543,7 +494,7 @@ class AutoAnnotatePage(QWidget):
             "method": self.method_combo.currentData(),
             "task_type": self.task_combo.currentText(),
             "use_refs": self.use_refs_chk.isChecked(),
-            "vision_provider": self.vision_provider_combo.currentData(),
+            "vision_provider": "ollama",
             "vision_model": self.vision_model_combo.currentText(),
             "conf": float(self.conf_spin.value()),
             "iou": float(self.iou_spin.value()),
@@ -552,7 +503,6 @@ class AutoAnnotatePage(QWidget):
             "ref_strategy": self.ref_strategy_combo.currentText(),
             "batch_size": int(self.batch_spin.value()),
             "filter_classes": self.filter_classes_chk.isChecked(),
-            "sam_refine": self.sam_refine_chk.isChecked(),
             "device": self.device_combo.currentText(),
         }
         try:
@@ -577,11 +527,7 @@ class AutoAnnotatePage(QWidget):
                 self.task_combo.setCurrentIndex(i)
         if "use_refs" in cfg:
             self.use_refs_chk.setChecked(bool(cfg["use_refs"]))
-        if cfg.get("vision_provider"):
-            i = self.vision_provider_combo.findData(cfg["vision_provider"])
-            if i >= 0:
-                self.vision_provider_combo.setCurrentIndex(i)
-        if cfg.get("vision_model"):
+        if cfg.get("vision_provider") == "ollama" and cfg.get("vision_model"):
             self.vision_model_combo.setCurrentText(str(cfg["vision_model"]))
         if "conf" in cfg:
             self.conf_spin.setValue(float(cfg["conf"]))
@@ -595,8 +541,6 @@ class AutoAnnotatePage(QWidget):
             self.batch_spin.setValue(int(cfg["batch_size"]))
         if "filter_classes" in cfg:
             self.filter_classes_chk.setChecked(bool(cfg["filter_classes"]))
-        if "sam_refine" in cfg:
-            self.sam_refine_chk.setChecked(bool(cfg["sam_refine"]))
 
     # ── Execution Engine Dispatch ────────────────────────────────────────────────
     def _collect_config_snapshot(self) -> dict[str, Any]:
@@ -628,21 +572,22 @@ class AutoAnnotatePage(QWidget):
             "device": self.device_combo.currentText(),
         }
 
-    def _find_registered_vision_model(self, provider: str) -> str | None:
-        target_adapter = AdapterType.GEMINI_VISION.value if provider == "gemini" else AdapterType.GPT_VISION.value
-        for m in self.ctx.model_registry.list_models():
-            if m.adapter_type == target_adapter and m.is_available:
-                return m.id
-        return None
-
-    def _find_matching_yolo_model(self, task_type: str) -> str | None:
+    def _find_matching_yolo_model(self, task_type: str, allow_det_for_sam: bool = False) -> str | None:
         sel = self.yolo_combo.currentData()
         if sel:
             rec = self.ctx.model_registry.get_model(str(sel))
-            if rec and (rec.task_type == task_type or task_type == TaskType.DETECTION.value):
+            if rec and (
+                rec.task_type == task_type
+                or (allow_det_for_sam and rec.task_type == TaskType.DETECTION.value)
+            ):
                 return rec.id
-        for m in self.ctx.combined_predictor.list_available_yolo_models():
-            if m.task_type == task_type:
+        available = self.ctx.combined_predictor.list_available_yolo_models()
+        preferred_task = TaskType.DETECTION.value if allow_det_for_sam else task_type
+        for m in available:
+            if m.task_type == preferred_task:
+                return m.id
+        for m in available:
+            if m.task_type == task_type or (allow_det_for_sam and m.task_type == TaskType.DETECTION.value):
                 return m.id
         return str(sel) if sel else None
 
@@ -663,84 +608,24 @@ class AutoAnnotatePage(QWidget):
             return
 
         self._save_last_config()
-        method = str(self.method_combo.currentData() or "yolo_detection")
-        task_type = self.task_combo.currentText()
-        snapshot = self._collect_config_snapshot()
-        yolo_id = self._find_matching_yolo_model(task_type)
-        sam_id = self.sam_combo.currentData() if self.sam_refine_chk.isChecked() else None
-        prov = str(self.vision_provider_combo.currentData() or "openai")
-
-        # Validate cloud keys only when needed
-        if method in {"gpt_vision", "gpt_yolo_sam"} or (method == "vision_sam" and prov == "openai"):
-            if not self.ctx.gpt_settings_manager.has_api_key():
-                QMessageBox.warning(
-                    self,
-                    "OpenAI API Key Required",
-                    "Configure your OpenAI API key in Advanced Settings → GPT & Vision Providers (or select a local YOLO method).",
-                )
-                return
-        if method in {"gemini_vision", "gemini_yolo_sam"} or (method == "vision_sam" and prov == "gemini"):
-            if not self.ctx.gemini_settings_manager.has_api_key():
-                QMessageBox.warning(
-                    self,
-                    "Gemini API Key Required",
-                    "Configure your Gemini API key in Advanced Settings → GPT & Vision Providers (or select a local YOLO method).",
-                )
-                return
-
-        # Branch 1: Combined / Reference + SAM workflows via CombinedPredictionEngine
-        if method in {"yolo_sam", "gpt_yolo_sam", "gemini_yolo_sam", "vision_sam"}:
-            eff_prov = "gemini" if method == "gemini_yolo_sam" else ("openai" if method == "gpt_yolo_sam" else prov)
-            combined_mode = {
-                "yolo_sam": CombinedPredictionMode.YOLO_SAM.value,
-                "gpt_yolo_sam": CombinedPredictionMode.GPT_YOLO_SAM.value,
-                "gemini_yolo_sam": CombinedPredictionMode.GPT_YOLO_SAM.value,
-                "vision_sam": CombinedPredictionMode.GPT_SAM.value,
-            }[method]
-            default_mid = DEFAULT_GEMINI_MODEL_ID if eff_prov == "gemini" else DEFAULT_GPT_MODEL_ID
-            vision_model = self.vision_model_combo.currentText().strip() or default_mid
-
-            self._launch_combined_worker(
-                project_id=pid,
-                target_dataset_id=str(tgt_ds_id),
-                reference_dataset_id=str(ref_ds_id) if ref_ds_id else None,
-                mode=combined_mode,
-                yolo_model_id=str(yolo_id) if yolo_id else None,
-                sam_model_id=str(sam_id) if sam_id else None,
-                vision_model=vision_model,
-                vision_provider=eff_prov,
-            )
+        method = self.method_combo.currentData()
+        sam_id = self.sam_combo.currentData()
+        yolo_id = self._find_matching_yolo_model(self.task_combo.currentText(), allow_det_for_sam=True)
+        if not yolo_id or not sam_id:
+            QMessageBox.warning(self, "Models Required", "Select a YOLO model and a SAM model.")
             return
 
-        # Branch 2: Standard Resumable Job Engine (YOLO Detection / YOLO Seg / GPT Vision / Gemini Vision)
-        if method in {"gpt_vision", "gemini_vision"}:
-            v_prov = "gemini" if method == "gemini_vision" else "openai"
-            model_id = self._find_registered_vision_model(v_prov)
-            snapshot["gpt"] = {"model_id": self.vision_model_combo.currentText().strip()}
-        else:
-            model_id = yolo_id
-
-        if not model_id:
-            QMessageBox.warning(
-                self,
-                "Model Required",
-                "No matching AI model is registered for this prediction method. Check Advanced Settings → Model Registry.",
-            )
-            return
-
-        try:
-            job = self.ctx.annotation_engine.create_job(
-                project_id=pid,
-                dataset_id=str(tgt_ds_id),
-                model_id=str(model_id),
-                refinement_model_id=str(sam_id) if (task_type == TaskType.SEGMENTATION.value and sam_id) else None,
-                reference_dataset_id=str(ref_ds_id) if ref_ds_id else None,
-                task_type=task_type,
-                config_snapshot=snapshot,
-            )
-            self._launch_job_worker(job.id)
-        except AutoAnnotationsError as exc:
-            QMessageBox.warning(self, "Auto Annotation Failed", str(exc))
+        mode = CombinedPredictionMode.GPT_YOLO_SAM if method == "ollama_yolo_sam" else CombinedPredictionMode.YOLO_SAM
+        self._launch_combined_worker(
+            project_id=pid,
+            target_dataset_id=str(tgt_ds_id),
+            reference_dataset_id=str(ref_ds_id) if ref_ds_id else None,
+            mode=mode.value,
+            yolo_model_id=yolo_id,
+            sam_model_id=str(sam_id),
+            vision_model=self.vision_model_combo.currentText().strip() or DEFAULT_OLLAMA_MODEL_ID,
+            vision_provider="ollama",
+        )
 
     def _launch_job_worker(self, job_id: str) -> None:
         token = CancellationToken()
@@ -772,7 +657,7 @@ class AutoAnnotatePage(QWidget):
         token = CancellationToken()
         self._active_token = token
         self._active_job_id = None
-        self._set_running_ui(True, f"Starting {mode} ({vision_provider})...")
+        self._set_running_ui(True, f"Starting auto annotation…")
 
         worker = FunctionWorker(
             self.ctx.combined_predictor.run_prediction,
@@ -790,6 +675,8 @@ class AutoAnnotatePage(QWidget):
             token=token,
             pass_progress=True,
             vision_provider=vision_provider,
+            task_type=self.task_combo.currentText(),
+            selected_classes=self._collect_config_snapshot()["selected_classes"],
         )
         worker.signals.progress.connect(self._on_progress)
         worker.signals.result.connect(self._on_combined_complete)
@@ -843,9 +730,9 @@ class AutoAnnotatePage(QWidget):
         self.ctx.signals.jobs_updated.emit()
 
     def _on_combined_complete(self, summary: CombinedBatchSummary) -> None:
-        total = summary.total_targets
         done = summary.processed_images
-        failed = len(summary.errors)
+        total = len(summary.image_results) or done
+        failed = summary.failed_images
         self.lbl_job_status.setText("Status: COMPLETED")
         self.lbl_job_total.setText(f"Total: {total}")
         self.lbl_job_completed.setText(f"Completed: {done}")
@@ -866,7 +753,14 @@ class AutoAnnotatePage(QWidget):
                     "annotations_created": summary.annotations_created,
                     "sam_masks_generated": summary.sam_masks_generated,
                     "failed": failed,
-                    "errors": summary.errors,
+                    "gpt_api_calls": summary.gpt_api_calls,
+                    "total_tokens": summary.total_tokens,
+                    "warnings": summary.warnings,
+                    "failed_details": [
+                        {"file_name": r.file_name, "error": r.error}
+                        for r in summary.image_results
+                        if r.error
+                    ],
                 },
                 indent=2,
             )

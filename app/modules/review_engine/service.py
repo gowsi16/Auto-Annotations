@@ -10,6 +10,7 @@ from app.core.annotation_types import (
     ImageStatus,
     ReviewStatus,
     TaskType,
+    new_uuid,
     utc_now_iso,
 )
 from app.core.exceptions import ValidationError
@@ -36,6 +37,11 @@ def snapshot_annotation(ann: AnnotationRecord) -> dict[str, Any]:
         "review_status": ann.review_status,
         "is_ground_truth": ann.is_ground_truth,
         "is_deleted": ann.is_deleted,
+        "model_source": ann.model_source,
+        "provider_type": ann.provider_type,
+        "source": ann.source,
+        "confidence": ann.confidence,
+        "metadata": deepcopy(ann.metadata),
     }
 
 
@@ -286,6 +292,25 @@ class ReviewEngine:
     def get_image_history(self, image_id: str, limit: int = 100) -> list[ReviewAction]:
         return self.action_repo.list_by_image(image_id, limit=limit)
 
+    def approve_empty_image(self, image_id: str) -> None:
+        """Record a human-confirmed negative after any detections have been rejected."""
+        image = self.img_repo.get(image_id)
+        if image is None or image.is_corrupt:
+            raise ValidationError("Select a readable image.")
+        with self.db.transaction() as conn:
+            if conn.execute(
+                "SELECT 1 FROM annotations WHERE image_id=? AND is_deleted=0 AND review_status!='rejected'",
+                (image_id,),
+            ).fetchone():
+                raise ValidationError("Reject any remaining objects before approving an empty image.")
+            now = utc_now_iso()
+            conn.execute(
+                "INSERT INTO image_review_decisions(id,image_id,decision,created_at) VALUES(?,?,'empty',?)",
+                (new_uuid(), image_id, now),
+            )
+            conn.execute("UPDATE images SET annotation_status='approved', updated_at=? WHERE id=?",
+                         (now, image_id))
+
     def sync_image_status(self, image_id: str) -> str:
         """Recompute parent image annotation_status from its active annotations."""
         img = self.img_repo.get(image_id)
@@ -295,13 +320,19 @@ class ReviewEngine:
             return img.annotation_status
 
         anns = self.ann_repo.list_by_image(image_id, include_deleted=False)
-        if not anns:
-            new_status = ImageStatus.UNANNOTATED.value
+        if not anns or all(a.review_status == ReviewStatus.REJECTED.value for a in anns):
+            approved_empty = self.db.query_one(
+                "SELECT 1 FROM image_review_decisions WHERE image_id=? AND decision='empty'", (image_id,)
+            )
+            if approved_empty:
+                new_status = ImageStatus.APPROVED.value
+            elif anns:
+                new_status = ImageStatus.REJECTED.value
+            else:
+                new_status = ImageStatus.UNANNOTATED.value
         else:
             statuses = {a.review_status for a in anns}
-            if statuses == {ReviewStatus.REJECTED.value}:
-                new_status = ImageStatus.REJECTED.value
-            elif ReviewStatus.AI_GENERATED.value in statuses or ReviewStatus.PENDING_REVIEW.value in statuses:
+            if ReviewStatus.AI_GENERATED.value in statuses or ReviewStatus.PENDING_REVIEW.value in statuses:
                 new_status = ImageStatus.IN_REVIEW.value if len(statuses) > 1 else ImageStatus.AI_PENDING.value
             else:
                 # All non-rejected annotations are approved, corrected, manual, or verified GT

@@ -41,8 +41,8 @@ from app.ui.widgets.auto_annotate_dialog import launch_auto_annotate_unannotated
 
 QUEUE_FILTERS: tuple[tuple[str, str], ...] = (
     ("all", "All Images"),
-    ("unreviewed", "Needs Review (AI / GPT Pending)"),
-    ("pending_review", "GPT Pending Review"),
+    ("unreviewed", "Needs Review"),
+    ("pending_review", "AI Pending Review"),
     ("ai_generated", "Has AI Predictions"),
     ("approved", "Approved / Verified"),
     ("verified_ground_truth", "Verified Ground Truth"),
@@ -199,6 +199,10 @@ class AnnotationStudioPage(QWidget):
         left_layout.addWidget(self.queue_list, stretch=1)
         left_layout.addLayout(nav_row)
         left_layout.addWidget(self.btn_auto_annotate_queue)
+        self.clear_ranked_button = QPushButton("Show Full Dataset")
+        self.clear_ranked_button.hide()
+        self.clear_ranked_button.clicked.connect(self._clear_ranked_queue)
+        left_layout.addWidget(self.clear_ranked_button)
 
         # Center Pane: Canvas + Coordinate Strip
         center_card = QFrame()
@@ -289,6 +293,12 @@ class AnnotationStudioPage(QWidget):
         right_layout.addWidget(self.objects_list, stretch=1)
         right_layout.addLayout(rev_row1)
         right_layout.addLayout(rev_row2)
+        empty_button = QPushButton("Confirm No Objects")
+        empty_button.clicked.connect(self._approve_empty)
+        right_layout.addWidget(empty_button)
+        self.show_original = QCheckBox("Show Image Without Overlays")
+        self.show_original.toggled.connect(self._render_current_annotations)
+        right_layout.addWidget(self.show_original)
         right_layout.addWidget(self.btn_sam_refine)
         right_layout.addWidget(hist_lbl)
         right_layout.addWidget(self.history_table, stretch=1)
@@ -363,6 +373,26 @@ class AnnotationStudioPage(QWidget):
         self.ctx.active_dataset_id = self.dataset_combo.currentData()
         self._load_review_queue()
 
+    def set_ranked_queue(self, dataset_id, image_ids):
+        self._ranked_queue = (dataset_id, {image_id: index for index, image_id in enumerate(image_ids)})
+        self.clear_ranked_button.show()
+        self.filter_combo.setCurrentIndex(self.filter_combo.findData("all"))
+        self._load_review_queue()
+
+    def _clear_ranked_queue(self):
+        self._ranked_queue = None
+        self.clear_ranked_button.hide()
+        self._load_review_queue()
+
+    def _approve_empty(self):
+        if self._current_image_id:
+            try:
+                self.ctx.review_engine.approve_empty_image(self._current_image_id)
+                self._reload_current_image_and_queue()
+                self.ctx.signals.annotations_updated.emit(self.ctx.active_project_id or "")
+            except Exception as exc:
+                QMessageBox.warning(self, "Confirm No Objects", str(exc))
+
     def _load_review_queue(self) -> None:
         ds_id = self.ctx.active_dataset_id
         self.queue_list.blockSignals(True)
@@ -372,6 +402,11 @@ class AnnotationStudioPage(QWidget):
         if ds_id:
             flt = str(self.filter_combo.currentData() or "all")
             self._queue_images = self.ctx.review_engine.get_review_queue(ds_id, status_filter=flt)
+            ranked = getattr(self, "_ranked_queue", None)
+            if ranked and ranked[0] == ds_id:
+                order = ranked[1]
+                self._queue_images = sorted((im for im in self._queue_images if im.id in order),
+                                            key=lambda im: order[im.id])
             counts = self.ctx.review_engine.annotation_counts_by_image(ds_id)
             sel_row = 0
             for i, im in enumerate(self._queue_images):
@@ -441,7 +476,7 @@ class AnnotationStudioPage(QWidget):
         )
         color_map = {c.name: c.color_hex for c in self._classes}
         self.canvas.set_annotations(
-            self._current_annotations,
+            [] if self.show_original.isChecked() else self._current_annotations,
             color_by_class=color_map,
             on_geometry_committed=self._on_canvas_geometry_committed,
             selected_id=self._selected_annotation_id,

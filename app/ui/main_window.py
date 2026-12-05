@@ -31,6 +31,7 @@ from app.ui.exports.view import ExportsPage
 from app.ui.jobs.view import JobsPage
 from app.ui.models.view import ModelsPage
 from app.ui.pipelines.view import PipelinesPage
+from app.ui.pipelines.learning_view import LearningPipelinePage
 from app.ui.projects.view import ProjectsPage
 from app.ui.reference_prediction.view import ReferencePredictionPage
 from app.ui.reference_studio.view import ReferenceStudioPage
@@ -56,7 +57,7 @@ NAV_ITEMS: tuple[tuple[str, str, str], ...] = (
 ADVANCED_ITEMS: tuple[tuple[str, str], ...] = (
     ("models", "Model Registry"),
     ("pipelines", "Pipeline Builder"),
-    ("settings_providers", "GPT && Vision Providers"),
+    ("settings_providers", "Local Qwen Settings"),
     ("reference", "Reference Management"),
     ("ref_predict", "Inference Configuration"),
     ("datasets", "Dataset Management"),
@@ -217,10 +218,12 @@ class MainWindow(QMainWindow):
         auto_page = self._wrap_scroll(AutoAnnotatePage(self.ctx, self.navigate_to))
         review_page = AnnotationStudioPage(self.ctx)  # Full canvas splitter manages own viewport
         training_page = self._wrap_scroll(TrainingPage(self.ctx))
+        training_page.learning_button.clicked.connect(lambda: self.navigate_to("learning"))
         export_page = self._wrap_scroll(ExportsPage(self.ctx))
 
         models_page = self._wrap_scroll(ModelsPage(self.ctx))
-        pipelines_page = self._wrap_scroll(PipelinesPage(self.ctx, on_launch_job_cb=self._launch_and_open_job))
+        pipelines_page = self._wrap_scroll(PipelinesPage(self.ctx))
+        learning_page = self._wrap_scroll(LearningPipelinePage(self.ctx, self._open_ranked_review))
         jobs_page = self._wrap_scroll(JobsPage(self.ctx))
         reference_page = ReferenceStudioPage(self.ctx, on_workflow_step_cb=self._handle_reference_workflow_next)
         ref_predict_page = self._wrap_scroll(
@@ -239,6 +242,7 @@ class MainWindow(QMainWindow):
             export_page,
             models_page,
             pipelines_page,
+            learning_page,
             jobs_page,
             reference_page,
             ref_predict_page,
@@ -264,6 +268,7 @@ class MainWindow(QMainWindow):
             "exports": export_page,
             "models": models_page,
             "pipelines": pipelines_page,
+            "learning": learning_page,
             "jobs": jobs_page,
             "reference": reference_page,
             "ref_predict": ref_predict_page,
@@ -272,6 +277,11 @@ class MainWindow(QMainWindow):
             "settings_providers": settings_page,
             "adv_training": training_page,
         }
+
+    def _open_ranked_review(self, dataset_id, image_ids):
+        self.ctx.active_dataset_id = dataset_id
+        self.navigate_to("review_edit")
+        self._pages["review_edit"].set_ranked_queue(dataset_id, image_ids)
 
     def _launch_and_open_job(self, job_id: str) -> None:
         self.navigate_to("jobs")
@@ -314,7 +324,8 @@ class MainWindow(QMainWindow):
             primary_btn = self._nav_buttons.get(eff_key)
             if primary_btn is None:
                 # Alias mapping (e.g., "dashboard" -> "home", "studio" -> "review_edit", "exports" -> "export_dataset")
-                alias_btn_map = {"dashboard": "home", "studio": "review_edit", "exports": "export_dataset"}
+                alias_btn_map = {"dashboard": "home", "studio": "review_edit", "exports": "export_dataset",
+                                 "learning": "training"}
                 primary_btn = self._nav_buttons.get(alias_btn_map.get(eff_key, ""))
             if primary_btn is not None:
                 primary_btn.setChecked(True)

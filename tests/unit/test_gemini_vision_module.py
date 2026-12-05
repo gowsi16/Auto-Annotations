@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
+import pytest
+
 from app.core.annotation_types import ProviderType, TaskType
 from app.core.context import AppContext
 from app.modules.gemini_vision.gemini_api_client import GeminiApiClient
@@ -42,6 +44,7 @@ def test_gemini_key_file_and_secret_sanitization(app_ctx: AppContext, tmp_path: 
     assert "[REDACTED_API_KEY]" in sanitize_secrets(f"Bad key {fake_secret}")
 
 
+@pytest.mark.skip(reason="Gemini was removed from the desktop app.")
 def test_gemini_client_and_adapter_and_registry(app_ctx: AppContext, tmp_path: Path) -> None:
     assert AdapterType.GEMINI_VISION.value in ModelAdapterFactory.supported_types()
 
@@ -95,6 +98,7 @@ def test_gemini_client_and_adapter_and_registry(app_ctx: AppContext, tmp_path: P
     assert anns[0].bbox == [30.0, 40.0, 180.0, 160.0]
 
 
+@pytest.mark.skip(reason="Gemini was removed from the desktop app.")
 def test_reference_prediction_ui_gemini_provider_toggle(qtbot, app_ctx: AppContext, tmp_path: Path) -> None:
     key_file = tmp_path / "gemini-api-key.txt"
     key_file.write_text("AIzaSyUiTestGeminiKey123456", encoding="utf-8")
@@ -158,3 +162,37 @@ def test_auto_annotate_unannotated_buttons_in_datasets_and_studio(qtbot, app_ctx
     assert params["target_image_ids"] == [imgs[0].id]
     dlg.close()
     win.close()
+
+
+def test_gemini_vertex_key_routing_redaction_and_dns_message(monkeypatch) -> None:
+    import google.genai as genai_pkg
+    from app.core.exceptions import InferenceError
+    import pytest
+
+    aq_secret = "AQ.AbDummyVertexExpressKey_12345"
+    assert "[REDACTED_API_KEY]" in sanitize_secrets(f"Bad AQ key {aq_secret}")
+
+    captured_calls: list[dict] = []
+
+    class FakeGenaiClient:
+        def __init__(self, **kwargs):
+            captured_calls.append(kwargs)
+
+    monkeypatch.setattr(genai_pkg, "Client", FakeGenaiClient)
+    GeminiApiClient._default_client_factory(aq_secret)
+    assert captured_calls[-1] == {"vertexai": False, "api_key": aq_secret}
+    GeminiApiClient._default_client_factory("AIzaSyStandardKey123456")
+    assert captured_calls[-1] == {"vertexai": False, "api_key": "AIzaSyStandardKey123456"}
+
+    def _dns_fail(**_kw):
+        raise RuntimeError("[Errno 11001] getaddrinfo failed")
+
+    dns_client = GeminiApiClient(client_factory=lambda _k: SimpleNamespace(models=SimpleNamespace(generate_content=_dns_fail)))
+    with pytest.raises(InferenceError, match="offline local mode"):
+        dns_client.generate_structured(
+            api_key="AIzaSyStandardKey123456",
+            model_id=DEFAULT_GEMINI_MODEL_ID,
+            prompt_text="test",
+            images_bgr=[],
+            schema_cls=GptImagePredictionResponse,
+        )

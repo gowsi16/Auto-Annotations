@@ -27,14 +27,12 @@ from PySide6.QtWidgets import (
 from app.core.context import AppContext
 from app.core.exceptions import AutoAnnotationsError
 from app.core.logging_config import get_memory_log_handler
-from app.modules.gemini_vision.gemini_api_client import GeminiApiClient
-from app.modules.gemini_vision.gemini_settings import DEFAULT_GEMINI_MODEL_ID, GeminiSettings
-from app.modules.gpt_vision.gpt_api_client import ConnectionTestResult, GptApiClient
-from app.modules.gpt_vision.gpt_settings import (
-    DEFAULT_GPT_MODEL_ID,
-    GptSettings,
-    mask_api_key,
-    sanitize_secrets,
+from app.modules.gpt_vision.gpt_api_client import ConnectionTestResult
+from app.modules.ollama_vision.ollama_api_client import OllamaApiClient
+from app.modules.ollama_vision.ollama_settings import (
+    DEFAULT_OLLAMA_BASE_URL,
+    DEFAULT_OLLAMA_MODEL_ID,
+    OllamaSettings,
 )
 from app.ui.theme import COLORS
 from app.ui.widgets.common import PageHeader
@@ -65,7 +63,7 @@ class SettingsPage(QWidget):
 
         header = PageHeader(
             "Settings, API Providers & Diagnostics",
-            "Configure external storage directory, OpenAI GPT Vision credentials, hardware limits, backups, and logs.",
+            "Configure external storage directory, local Qwen settings, hardware limits, backups, and logs.",
         )
         root.addWidget(header)
 
@@ -113,128 +111,49 @@ class SettingsPage(QWidget):
         form.addRow("", save_btn)
         root.addWidget(card)
 
-        # OpenAI / GPT Vision API Configuration Card
-        gpt_card = QFrame()
-        gpt_card.setObjectName("Card")
-        gpt_layout = QVBoxLayout(gpt_card)
-        gpt_layout.setContentsMargins(16, 14, 16, 14)
-        gpt_layout.setSpacing(10)
+        # Local Ollama Vision (Qwen3-VL / Offline) Configuration Card
+        ollama_card = QFrame()
+        ollama_card.setObjectName("Card")
+        ollama_layout = QVBoxLayout(ollama_card)
+        ollama_layout.setContentsMargins(16, 14, 16, 14)
+        ollama_layout.setSpacing(10)
 
-        gpt_title = QLabel("OpenAI / GPT Vision API Configuration")
-        gpt_title.setObjectName("SectionTitle")
-        gpt_layout.addWidget(gpt_title)
+        ollama_title = QLabel("Local Qwen Vision")
+        ollama_title.setObjectName("SectionTitle")
+        ollama_layout.addWidget(ollama_title)
 
-        gpt_form = QFormLayout()
-        gpt_form.setSpacing(9)
+        ol_form = QFormLayout()
+        ol_form.setSpacing(9)
 
-        key_row = QHBoxLayout()
-        self.gpt_api_key_edit = QLineEdit()
-        self.gpt_api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.gpt_api_key_edit.setPlaceholderText("Enter OpenAI API key (stored in Windows Credential Manager)")
-        self.gpt_show_key_btn = QPushButton("Show")
-        self.gpt_show_key_btn.setCheckable(True)
-        self.gpt_show_key_btn.toggled.connect(self._toggle_api_key_visibility)
-        self.gpt_save_key_btn = QPushButton("Save API Key")
-        self.gpt_save_key_btn.setObjectName("PrimaryButton")
-        self.gpt_save_key_btn.clicked.connect(lambda: self.save_gpt_api_key(show_dialog=True))
-        self.gpt_remove_key_btn = QPushButton("Remove Credentials")
-        self.gpt_remove_key_btn.setObjectName("DangerButton")
-        self.gpt_remove_key_btn.clicked.connect(lambda: self.remove_gpt_credentials(show_dialog=True))
-        key_row.addWidget(self.gpt_api_key_edit, stretch=1)
-        key_row.addWidget(self.gpt_show_key_btn)
-        key_row.addWidget(self.gpt_save_key_btn)
-        key_row.addWidget(self.gpt_remove_key_btn)
+        self.ollama_base_url_edit = QLineEdit()
+        self.ollama_base_url_edit.setPlaceholderText(DEFAULT_OLLAMA_BASE_URL)
 
-        self.gpt_key_status_lbl = QLabel("Key Store Status: Checking...")
-        self.gpt_key_status_lbl.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 12px;")
+        ol_model_row = QHBoxLayout()
+        self.ollama_model_id_edit = QLineEdit()
+        self.ollama_model_id_edit.setPlaceholderText(DEFAULT_OLLAMA_MODEL_ID)
+        self.ollama_save_btn = QPushButton("Save Ollama Settings")
+        self.ollama_save_btn.setObjectName("SuccessButton")
+        self.ollama_save_btn.clicked.connect(lambda: self.save_ollama_settings(show_dialog=True))
+        self.ollama_refresh_btn = QPushButton("Check Local Models")
+        self.ollama_refresh_btn.clicked.connect(self.refresh_ollama_models)
+        self.ollama_test_btn = QPushButton("Test Ollama")
+        self.ollama_test_btn.setObjectName("PrimaryButton")
+        self.ollama_test_btn.clicked.connect(self.test_ollama_connection)
+        ol_model_row.addWidget(self.ollama_model_id_edit, stretch=1)
+        ol_model_row.addWidget(self.ollama_save_btn)
+        ol_model_row.addWidget(self.ollama_refresh_btn)
+        ol_model_row.addWidget(self.ollama_test_btn)
 
-        model_row = QHBoxLayout()
-        self.gpt_model_id_edit = QLineEdit()
-        self.gpt_model_id_edit.setPlaceholderText(DEFAULT_GPT_MODEL_ID)
-        self.gpt_save_model_btn = QPushButton("Save Model ID")
-        self.gpt_save_model_btn.setObjectName("SuccessButton")
-        self.gpt_save_model_btn.clicked.connect(lambda: self.save_gpt_model_settings(show_dialog=True))
-        self.gpt_test_conn_btn = QPushButton("Test API Connection")
-        self.gpt_test_conn_btn.setObjectName("PrimaryButton")
-        self.gpt_test_conn_btn.clicked.connect(self.test_gpt_connection)
-        model_row.addWidget(self.gpt_model_id_edit, stretch=1)
-        model_row.addWidget(self.gpt_save_model_btn)
-        model_row.addWidget(self.gpt_test_conn_btn)
+        self.ollama_active_model_lbl = QLabel(f"Selected Local Model: {DEFAULT_OLLAMA_MODEL_ID}")
+        self.ollama_conn_status_lbl = QLabel("Connection Status: Untested")
 
-        self.gpt_active_model_lbl = QLabel(f"Selected GPT Model: {DEFAULT_GPT_MODEL_ID}")
-        self.gpt_conn_status_lbl = QLabel("Connection Status: Untested")
-        self.gpt_usage_summary_lbl = QLabel("API Token Usage: 0 requests | 0 total tokens")
-        self.gpt_usage_summary_lbl.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 12px;")
-
-        gpt_form.addRow("OpenAI API Key", key_row)
-        gpt_form.addRow("Credential Store", self.gpt_key_status_lbl)
-        gpt_form.addRow("GPT Model ID", model_row)
-        gpt_form.addRow("Active Model", self.gpt_active_model_lbl)
-        gpt_form.addRow("Connection Status", self.gpt_conn_status_lbl)
-        gpt_form.addRow("Tracked API Usage", self.gpt_usage_summary_lbl)
-        gpt_layout.addLayout(gpt_form)
-        self.gpt_card = gpt_card
-        root.addWidget(gpt_card)
-
-        # Google Gemini Vision API Configuration Card
-        gemini_card = QFrame()
-        gemini_card.setObjectName("Card")
-        gemini_layout = QVBoxLayout(gemini_card)
-        gemini_layout.setContentsMargins(16, 14, 16, 14)
-        gemini_layout.setSpacing(10)
-
-        gemini_title = QLabel("Google Gemini Vision API Configuration")
-        gemini_title.setObjectName("SectionTitle")
-        gemini_layout.addWidget(gemini_title)
-
-        gem_form = QFormLayout()
-        gem_form.setSpacing(9)
-
-        gkey_row = QHBoxLayout()
-        self.gemini_api_key_edit = QLineEdit()
-        self.gemini_api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.gemini_api_key_edit.setPlaceholderText("Enter Google Gemini API key (or place gemini-api-key.txt in app root)")
-        self.gemini_show_key_btn = QPushButton("Show")
-        self.gemini_show_key_btn.setCheckable(True)
-        self.gemini_show_key_btn.toggled.connect(self._toggle_gemini_key_visibility)
-        self.gemini_save_key_btn = QPushButton("Save Gemini Key")
-        self.gemini_save_key_btn.setObjectName("PrimaryButton")
-        self.gemini_save_key_btn.clicked.connect(lambda: self.save_gemini_api_key(show_dialog=True))
-        self.gemini_remove_key_btn = QPushButton("Remove Gemini Key")
-        self.gemini_remove_key_btn.setObjectName("DangerButton")
-        self.gemini_remove_key_btn.clicked.connect(lambda: self.remove_gemini_credentials(show_dialog=True))
-        gkey_row.addWidget(self.gemini_api_key_edit, stretch=1)
-        gkey_row.addWidget(self.gemini_show_key_btn)
-        gkey_row.addWidget(self.gemini_save_key_btn)
-        gkey_row.addWidget(self.gemini_remove_key_btn)
-
-        self.gemini_key_status_lbl = QLabel("Key Store Status: Checking...")
-        self.gemini_key_status_lbl.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 12px;")
-
-        gmodel_row = QHBoxLayout()
-        self.gemini_model_id_edit = QLineEdit()
-        self.gemini_model_id_edit.setPlaceholderText(DEFAULT_GEMINI_MODEL_ID)
-        self.gemini_save_model_btn = QPushButton("Save Model ID")
-        self.gemini_save_model_btn.setObjectName("SuccessButton")
-        self.gemini_save_model_btn.clicked.connect(lambda: self.save_gemini_model_settings(show_dialog=True))
-        self.gemini_test_conn_btn = QPushButton("Test Gemini API")
-        self.gemini_test_conn_btn.setObjectName("PrimaryButton")
-        self.gemini_test_conn_btn.clicked.connect(self.test_gemini_connection)
-        gmodel_row.addWidget(self.gemini_model_id_edit, stretch=1)
-        gmodel_row.addWidget(self.gemini_save_model_btn)
-        gmodel_row.addWidget(self.gemini_test_conn_btn)
-
-        self.gemini_active_model_lbl = QLabel(f"Selected Gemini Model: {DEFAULT_GEMINI_MODEL_ID}")
-        self.gemini_conn_status_lbl = QLabel("Connection Status: Untested")
-
-        gem_form.addRow("Gemini API Key", gkey_row)
-        gem_form.addRow("Credential Store", self.gemini_key_status_lbl)
-        gem_form.addRow("Gemini Model ID", gmodel_row)
-        gem_form.addRow("Active Model", self.gemini_active_model_lbl)
-        gem_form.addRow("Connection Status", self.gemini_conn_status_lbl)
-        gemini_layout.addLayout(gem_form)
-        self.gemini_card = gemini_card
-        root.addWidget(gemini_card)
+        ol_form.addRow("Ollama Server URL", self.ollama_base_url_edit)
+        ol_form.addRow("Ollama Model Tag", ol_model_row)
+        ol_form.addRow("Active Local Model", self.ollama_active_model_lbl)
+        ol_form.addRow("Daemon Status", self.ollama_conn_status_lbl)
+        ollama_layout.addLayout(ol_form)
+        self.ollama_card = ollama_card
+        root.addWidget(ollama_card)
 
         # Backup & Recovery Card
         bk_card = QFrame()
@@ -291,211 +210,91 @@ class SettingsPage(QWidget):
         self.ram_limit_spin.setValue(cfg.max_ram_usage_mb)
         self.thumb_px_spin.setValue(cfg.thumbnail_max_px)
         self.unload_chk.setChecked(cfg.unload_model_after_job)
-        self._refresh_gpt_section()
-        self._refresh_gemini_section()
+        self._refresh_ollama_section()
         self._refresh_logs()
 
     def focus_section(self, section: str) -> None:
         if section == "providers":
-            self._scroll.ensureWidgetVisible(self.gpt_card, 0, 20)
+            self._scroll.ensureWidgetVisible(self.ollama_card, 0, 20)
         else:
             self._scroll.verticalScrollBar().setValue(0)
 
-    def _toggle_gemini_key_visibility(self, checked: bool) -> None:
-        self.gemini_api_key_edit.setEchoMode(QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password)
-        self.gemini_show_key_btn.setText("Hide" if checked else "Show")
+    def _refresh_ollama_section(self) -> None:
+        cfg = self.ctx.ollama_settings_manager.load()
+        self.ollama_base_url_edit.setText(cfg.base_url)
+        self.ollama_model_id_edit.setText(cfg.model_id)
+        self.ollama_active_model_lbl.setText(f"Selected Local Model: {cfg.model_id} @ {cfg.base_url}")
 
-    def _refresh_gemini_section(self) -> None:
-        gem_cfg = self.ctx.gemini_settings_manager.load()
-        self.gemini_model_id_edit.setText(gem_cfg.model_id)
-        self.gemini_active_model_lbl.setText(f"Selected Gemini Model: {gem_cfg.model_id}")
-
-        stored_key = self.ctx.gemini_settings_manager.get_api_key()
-        self.gemini_key_status_lbl.setText(self.ctx.gemini_settings_manager.key_source_summary())
-        if stored_key:
-            self.gemini_key_status_lbl.setStyleSheet(f"color: {COLORS['emerald']}; font-weight: 600;")
-        else:
-            self.gemini_key_status_lbl.setStyleSheet(f"color: {COLORS['accent']};")
-
-        st = gem_cfg.last_connection_status
-        msg = gem_cfg.last_connection_message
-        if not stored_key and st != "connected":
-            st = "no_key"
-        color = {"connected": COLORS["emerald"], "error": COLORS["rose"], "no_key": COLORS["accent"]}.get(
-            st, COLORS["text_secondary"]
-        )
+        st = cfg.last_connection_status
+        msg = cfg.last_connection_message
+        color = {"connected": COLORS["emerald"], "error": COLORS["rose"]}.get(st, COLORS["text_secondary"])
         status_text = f"Status: {st.upper()}"
         if msg:
-            status_text += f" — {sanitize_secrets(msg)}"
-        self.gemini_conn_status_lbl.setText(status_text)
-        self.gemini_conn_status_lbl.setStyleSheet(f"color: {color}; font-weight: 600;")
+            status_text += f" — {msg}"
+        self.ollama_conn_status_lbl.setText(status_text)
+        self.ollama_conn_status_lbl.setStyleSheet(f"color: {color}; font-weight: 600;")
 
-    def save_gemini_api_key(self, show_dialog: bool = False) -> bool:
-        raw_key = self.gemini_api_key_edit.text().strip()
+    def save_ollama_settings(self, show_dialog: bool = False) -> OllamaSettings | None:
+        cur = self.ctx.ollama_settings_manager.load()
         try:
-            self.ctx.gemini_settings_manager.save_api_key(raw_key)
-            self.gemini_api_key_edit.clear()
-            self.ctx.gemini_settings_manager.update_connection_status("untested", "Gemini key saved; test connection to verify.")
-            self._refresh_gemini_section()
-            self.ctx.signals.settings_updated.emit()
-            if show_dialog:
-                QMessageBox.information(self, "Gemini Key Saved", "Google Gemini API key saved securely.")
-            return True
+            cur.base_url = self.ollama_base_url_edit.text().strip() or DEFAULT_OLLAMA_BASE_URL
+            cur.model_id = self.ollama_model_id_edit.text().strip() or DEFAULT_OLLAMA_MODEL_ID
+            saved = self.ctx.ollama_settings_manager.save(cur)
         except AutoAnnotationsError as exc:
             if show_dialog:
-                QMessageBox.warning(self, "Invalid Gemini Key", sanitize_secrets(str(exc), (raw_key,)))
-            return False
-
-    def save_gemini_model_settings(self, show_dialog: bool = False) -> GeminiSettings:
-        current = self.ctx.gemini_settings_manager.load()
-        current.model_id = self.gemini_model_id_edit.text().strip() or DEFAULT_GEMINI_MODEL_ID
-        saved = self.ctx.gemini_settings_manager.save(current)
-        self.ctx.model_registry.register_gemini_vision_provider(model_id=saved.model_id)
-        self._refresh_gemini_section()
+                QMessageBox.warning(self, "Invalid Ollama Settings", str(exc))
+            return None
+        self.ctx.model_registry.register_ollama_vision_provider(model_id=saved.model_id)
+        self._refresh_ollama_section()
         self.ctx.signals.models_updated.emit()
         self.ctx.signals.settings_updated.emit()
         if show_dialog:
-            QMessageBox.information(self, "Gemini Model Saved", f"Configured Gemini Vision model: {saved.model_id}")
+            QMessageBox.information(self, "Ollama Settings Saved", f"Configured Local Ollama model: {saved.model_id}")
         return saved
 
-    def remove_gemini_credentials(self, show_dialog: bool = False) -> None:
-        self.ctx.gemini_settings_manager.remove_api_key()
-        self.gemini_api_key_edit.clear()
-        self._refresh_gemini_section()
-        self.ctx.signals.settings_updated.emit()
-        if show_dialog:
-            QMessageBox.information(self, "Gemini Key Removed", "Stored Gemini credentials removed.")
-
-    def test_gemini_connection(self) -> None:
-        self.save_gemini_model_settings(show_dialog=False)
-        cfg = self.ctx.gemini_settings_manager.load()
-        api_key = self.ctx.gemini_settings_manager.get_api_key()
-        self.gemini_test_conn_btn.setEnabled(False)
-        self.gemini_conn_status_lbl.setText(f"Testing Google Gemini API ({cfg.model_id})...")
-        self.gemini_conn_status_lbl.setStyleSheet(f"color: {COLORS['cyan']};")
-
-        def _check() -> ConnectionTestResult:
-            return GeminiApiClient().test_connection(api_key=api_key, model_id=cfg.model_id)
-
-        worker = FunctionWorker(_check)
-        worker.signals.result.connect(self._on_gemini_test_result)
-        worker.signals.error.connect(self._on_gemini_test_error)
-        worker.signals.finished.connect(lambda: self.gemini_test_conn_btn.setEnabled(True))
-        self.ctx.thread_pool.start(worker)
-
-    def _on_gemini_test_result(self, result: ConnectionTestResult) -> None:
-        self.ctx.gemini_settings_manager.update_connection_status(result.status, result.message)
-        self._refresh_gemini_section()
-        self.ctx.signals.settings_updated.emit()
-
-    def _on_gemini_test_error(self, err: str) -> None:
-        safe = sanitize_secrets(err.splitlines()[0] if err else "Gemini check failed")
-        self.ctx.gemini_settings_manager.update_connection_status("error", safe)
-        self._refresh_gemini_section()
-        self.ctx.signals.settings_updated.emit()
-
-    def _toggle_api_key_visibility(self, checked: bool) -> None:
-        self.gpt_api_key_edit.setEchoMode(QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password)
-        self.gpt_show_key_btn.setText("Hide" if checked else "Show")
-
-    def _refresh_gpt_section(self) -> None:
-        gpt_cfg = self.ctx.gpt_settings_manager.load()
-        self.gpt_model_id_edit.setText(gpt_cfg.model_id)
-        self.gpt_active_model_lbl.setText(f"Selected GPT Model: {gpt_cfg.model_id} (detail={gpt_cfg.detail_level})")
-
-        stored_key = self.ctx.gpt_settings_manager.get_api_key()
-        if stored_key:
-            self.gpt_key_status_lbl.setText(self.ctx.gpt_settings_manager.key_source_summary())
-            self.gpt_key_status_lbl.setStyleSheet(f"color: {COLORS['emerald']}; font-weight: 600;")
-        else:
-            self.gpt_key_status_lbl.setText(self.ctx.gpt_settings_manager.key_source_summary())
-            self.gpt_key_status_lbl.setStyleSheet(f"color: {COLORS['accent']};")
-
-        st = gpt_cfg.last_connection_status
-        msg = gpt_cfg.last_connection_message
-        if not stored_key and st != "connected":
-            st = "no_key"
-        color = {
-            "connected": COLORS["emerald"],
-            "error": COLORS["rose"],
-            "no_key": COLORS["accent"],
-        }.get(st, COLORS["text_secondary"])
-        status_text = f"Status: {st.upper()}"
-        if msg:
-            status_text += f" — {sanitize_secrets(msg)}"
-        self.gpt_conn_status_lbl.setText(status_text)
-        self.gpt_conn_status_lbl.setStyleSheet(f"color: {color}; font-weight: 600;")
-
-        totals = self.ctx.gpt_cost_tracker.get_overall_totals()
-        self.gpt_usage_summary_lbl.setText(
-            f"Requests: {totals['requests']} (ok={totals['succeeded_requests']}, err={totals['failed_requests']}) | "
-            f"Input Tokens: {totals['input_tokens']} | Output Tokens: {totals['output_tokens']} | "
-            f"Total Tokens: {totals['total_tokens']}"
-        )
-
-    def save_gpt_api_key(self, show_dialog: bool = False) -> bool:
-        raw_key = self.gpt_api_key_edit.text().strip()
+    def refresh_ollama_models(self) -> None:
+        saved = self.save_ollama_settings(show_dialog=False)
+        if saved is None:
+            return
         try:
-            self.ctx.gpt_settings_manager.save_api_key(raw_key)
-            self.gpt_api_key_edit.clear()
-            self.ctx.gpt_settings_manager.update_connection_status("untested", "API key saved; test connection to verify.")
-            self._refresh_gpt_section()
-            self.ctx.signals.settings_updated.emit()
-            if show_dialog:
-                QMessageBox.information(self, "API Key Saved", "OpenAI API key saved securely to Windows Credential Manager.")
-            return True
-        except AutoAnnotationsError as exc:
-            if show_dialog:
-                QMessageBox.warning(self, "Invalid API Key", sanitize_secrets(str(exc), (raw_key,)))
-            return False
+            models = OllamaApiClient().list_models(base_url=saved.base_url, timeout_sec=5.0)
+            msg = (
+                f"Installed local models ({len(models)}): {', '.join(models)}"
+                if models
+                else f"No local models pulled yet. Run: ollama pull {DEFAULT_OLLAMA_MODEL_ID}"
+            )
+            self.ctx.ollama_settings_manager.update_connection_status("connected" if models else "untested", msg)
+            self._refresh_ollama_section()
+        except Exception as exc:
+            self.ctx.ollama_settings_manager.update_connection_status("error", str(exc))
+            self._refresh_ollama_section()
 
-    def save_gpt_model_settings(self, show_dialog: bool = False) -> GptSettings:
-        current = self.ctx.gpt_settings_manager.load()
-        current.model_id = self.gpt_model_id_edit.text().strip() or DEFAULT_GPT_MODEL_ID
-        saved = self.ctx.gpt_settings_manager.save(current)
-        # Keep registered GPT Vision provider synchronized with active model ID
-        self.ctx.model_registry.register_gpt_vision_provider(model_id=saved.model_id)
-        self._refresh_gpt_section()
-        self.ctx.signals.models_updated.emit()
-        self.ctx.signals.settings_updated.emit()
-        if show_dialog:
-            QMessageBox.information(self, "GPT Model Saved", f"Configured GPT Vision model: {saved.model_id}")
-        return saved
-
-    def remove_gpt_credentials(self, show_dialog: bool = False) -> None:
-        self.ctx.gpt_settings_manager.remove_api_key()
-        self.gpt_api_key_edit.clear()
-        self._refresh_gpt_section()
-        self.ctx.signals.settings_updated.emit()
-        if show_dialog:
-            QMessageBox.information(self, "Credentials Removed", "Stored OpenAI API credentials removed from Credential Manager.")
-
-    def test_gpt_connection(self) -> None:
-        self.save_gpt_model_settings(show_dialog=False)
-        cfg = self.ctx.gpt_settings_manager.load()
-        api_key = self.ctx.gpt_settings_manager.get_api_key()
-        self.gpt_test_conn_btn.setEnabled(False)
-        self.gpt_conn_status_lbl.setText(f"Testing connection to OpenAI Responses API ({cfg.model_id})...")
-        self.gpt_conn_status_lbl.setStyleSheet(f"color: {COLORS['cyan']};")
+    def test_ollama_connection(self) -> None:
+        saved = self.save_ollama_settings(show_dialog=False)
+        if saved is None:
+            return
+        self.ollama_test_btn.setEnabled(False)
+        self.ollama_conn_status_lbl.setText(f"Testing local Ollama ({saved.model_id})...")
+        self.ollama_conn_status_lbl.setStyleSheet(f"color: {COLORS['cyan']};")
 
         def _check() -> ConnectionTestResult:
-            return GptApiClient().test_connection(api_key=api_key, model_id=cfg.model_id, timeout_sec=min(cfg.request_timeout_sec, 25.0))
+            return OllamaApiClient().test_connection(base_url=saved.base_url, model_id=saved.model_id)
 
         worker = FunctionWorker(_check)
-        worker.signals.result.connect(self._on_connection_test_result)
-        worker.signals.error.connect(self._on_connection_test_error)
-        worker.signals.finished.connect(lambda: self.gpt_test_conn_btn.setEnabled(True))
+        worker.signals.result.connect(self._on_ollama_test_result)
+        worker.signals.error.connect(self._on_ollama_test_error)
+        worker.signals.finished.connect(lambda: self.ollama_test_btn.setEnabled(True))
         self.ctx.thread_pool.start(worker)
 
-    def _on_connection_test_result(self, result: ConnectionTestResult) -> None:
-        self.ctx.gpt_settings_manager.update_connection_status(result.status, result.message)
-        self._refresh_gpt_section()
+    def _on_ollama_test_result(self, result: ConnectionTestResult) -> None:
+        self.ctx.ollama_settings_manager.update_connection_status(result.status, result.message)
+        self._refresh_ollama_section()
         self.ctx.signals.settings_updated.emit()
 
-    def _on_connection_test_error(self, err: str) -> None:
-        safe = sanitize_secrets(err.splitlines()[0] if err else "Connection check failed")
-        self.ctx.gpt_settings_manager.update_connection_status("error", safe)
-        self._refresh_gpt_section()
+    def _on_ollama_test_error(self, err: str) -> None:
+        first_line = err.splitlines()[0] if err else "Ollama connection check failed"
+        self.ctx.ollama_settings_manager.update_connection_status("error", first_line)
+        self._refresh_ollama_section()
         self.ctx.signals.settings_updated.emit()
 
     def _browse_storage(self) -> None:

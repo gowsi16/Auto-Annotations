@@ -9,8 +9,6 @@ from typing import Any
 from app.core.annotation_types import TaskType
 from app.core.exceptions import ModelError
 from app.modules.model_adapters.base import AdapterType, BaseModelAdapter
-from app.modules.gemini_vision.gemini_vision_adapter import GeminiVisionAdapter
-from app.modules.gpt_vision.gpt_vision_adapter import GptVisionAdapter
 from app.modules.model_adapters.onnx_adapter import OnnxModelAdapter
 from app.modules.model_adapters.pytorch_adapter import CustomPyTorchAdapter
 from app.modules.model_adapters.sam_adapter import MobileSamAdapter, Sam2Adapter
@@ -18,6 +16,7 @@ from app.modules.model_adapters.ultralytics_adapter import (
     UltralyticsDetectionAdapter,
     UltralyticsSegmentationAdapter,
 )
+from app.modules.ollama_vision.ollama_vision_adapter import OllamaVisionAdapter
 
 
 class ModelAdapterFactory:
@@ -30,8 +29,7 @@ class ModelAdapterFactory:
         AdapterType.ONNX.value: OnnxModelAdapter,
         AdapterType.SAM2.value: Sam2Adapter,
         AdapterType.MOBILE_SAM.value: MobileSamAdapter,
-        AdapterType.GPT_VISION.value: GptVisionAdapter,
-        AdapterType.GEMINI_VISION.value: GeminiVisionAdapter,
+        AdapterType.OLLAMA_VISION.value: OllamaVisionAdapter,
     }
 
     @classmethod

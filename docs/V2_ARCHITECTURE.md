@@ -1,0 +1,17 @@
+﻿# Auto-Annotations V2 architecture assessment
+
+The starting worktree already contained an unfinished learning workflow and local Ollama integration. This assessment describes that worktree.
+
+| Area | Existing entry points and capabilities | Integration and compatibility |
+| --- | --- | --- |
+| Desktop | main.py creates AppContext and the PySide6 MainWindow. The window registers project, upload, annotation, review/editor, models, pipelines, training, export and settings pages. | Extend the registered Learning Pipeline page and reuse Qt workers and Review Studio. Existing application navigation and data roots matter to established users. |
+| State | AppContext wires services around SQLite repositories and numbered migrations. Project assets, model files, datasets and generated artifacts use configurable storage. | Use existing image and annotation IDs and preserve migration history. Learning attempts already have independent output directories. |
+| Inference | Model registry and adapter factory handle Ultralytics, SAM, ONNX and PyTorch. Combined predictor coordinates YOLO, optional local Qwen assistance, SAM refinement and persistence. The ordinary annotation engine also supports model-driven jobs. | Keep both combined modes and use the existing predictor persistence path. Legacy provider identifiers can occur in saved records. |
+| Vision | Ollama settings, client, adapter and structured provider dispatch run Qwen locally. Older cloud SDK clients remain in source even though the current dispatch restricts providers to Ollama. | Retire SDK calls while keeping shared response types and historical records readable. |
+| Datasets | Dataset manager imports folders and ZIPs, tracks roles and source fingerprints. Inspector checks status, classes, geometry, duplicates and leakage. Preparation writes a YOLO version with grouped splits and a frozen validation fingerprint. | Reuse existing formats and copied working files. Preparation has letterboxing but lacks materialized augmentation with lineage. Duplicate grouping is heuristic. |
+| Review | Existing editor and review service handle geometry editing and decisions. Learning queues refer to original image IDs. | Keep predictions and trusted edits distinguishable. Review and preparation must enforce image eligibility before retraining. |
+| Training | TrainingEngine calls Ultralytics and records runs, artifacts and metrics. Learning stages coordinate two or more rounds and compare a fixed validation set. Model assets include local YOLO11 and SAM2 checkpoints. | Existing run and stage resumability differ. Retrying an interrupted pipeline stage does not by itself restore optimizer state. |
+| Export | ExportEngine and format adapters produce YOLO, COCO and VOC data. Learning export filters target images by approval. | Approved target data can lack train/val assignment. Export should use the frozen validation set for a trainable final dataset. |
+| Configuration | pyproject.toml, requirements.txt, configs/default_settings.json, Windows scripts and local model directories configure deployment. | Keep model paths configurable. PySide6 offscreen checks, real local checkpoints, optional CUDA, and a running Ollama service require different verification. |
+
+The V2 workflow uses the same desktop entry point, services and storage. Dataset Manager and Review Studio remain shared with the ordinary annotation workflows.

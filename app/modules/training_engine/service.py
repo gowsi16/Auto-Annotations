@@ -9,12 +9,13 @@ from typing import Any, Callable
 
 from app.core.annotation_types import (
     ImageStatus,
+    new_uuid,
     ReviewStatus,
     TaskType,
     utc_now_iso,
 )
 from app.core.config import AppConfig
-from app.core.exceptions import AutoAnnotationsError, ValidationError
+from app.core.exceptions import AutoAnnotationsError, JobCancelledError, ValidationError
 from app.core.logging_config import get_logger
 from app.database.connection import DatabaseManager
 from app.database.models import TrainingRun
@@ -82,7 +83,7 @@ class TrainingEngine:
 
         fmt = "yolo_segmentation" if task_type == TaskType.SEGMENTATION.value else "yolo_detection"
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        out_dir = self.app_config.exports_dir / "training_datasets" / f"{ds.name}_{stamp}"
+        out_dir = self.app_config.exports_dir / "training_datasets" / f"{ds.name}_{stamp}_{new_uuid()}"
 
         image_ids: set[str] | None = None
         if only_verified_reference:
@@ -147,23 +148,36 @@ class TrainingEngine:
         only_verified_reference: bool = False,
         progress_cb: Callable[[int, int, str], None] | None = None,
         token: CancellationToken | None = None,
+        data_yaml: Path | None = None,
+        workers: int = 0,
+        learning_rate: float = 0.01,
+        optimizer: str = "auto",
+        patience: int = 50,
+        save_period: int = -1,
+        copy_paste: float = 0.0,
     ) -> TrainingRun:
         """Prepare trusted dataset and run Ultralytics YOLO training with experiment tracking."""
         if not Path(base_model_path).exists():
             raise ValidationError(f"Base model weights not found: {base_model_path}")
 
         ds = self.dataset_repo.get(dataset_id)
-        if ds is None:
+        if ds is None or ds.project_id != project_id:
             raise ValidationError(f"Dataset '{dataset_id}' not found.")
 
-        data_yaml, prep_info = self.prepare_training_dataset(
-            project_id=project_id,
-            dataset_id=dataset_id,
-            task_type=task_type,
-            augment_cfg=augment_cfg,
-            only_verified_reference=only_verified_reference,
-        )
-        if prep_info["exported_annotations"] == 0:
+        token = token or CancellationToken()
+        token.check_point()
+        prep_info = {}
+        if data_yaml is None:
+            data_yaml, prep_info = self.prepare_training_dataset(
+                project_id=project_id,
+                dataset_id=dataset_id,
+                task_type=task_type,
+                augment_cfg=augment_cfg,
+                only_verified_reference=only_verified_reference,
+            )
+        elif not Path(data_yaml).is_file():
+            raise ValidationError(f"Dataset YAML unavailable: {data_yaml}")
+        if prep_info.get("exported_annotations") == 0:
             raise ValidationError(
                 "No human-approved, corrected, or manual annotations exist for training. "
                 "Approve annotations in Annotation Studio before training."
@@ -184,6 +198,8 @@ class TrainingEngine:
                 "device": device,
                 "data_yaml": str(data_yaml),
                 "prep_info": prep_info,
+                "workers": workers, "lr0": learning_rate, "optimizer": optimizer,
+                "patience": patience, "save_period": save_period, "copy_paste": copy_paste,
             },
             started_at=utc_now_iso(),
         )
@@ -209,6 +225,14 @@ class TrainingEngine:
             if progress_cb:
                 progress_cb(0, epochs, f"Training '{run.name}' on {eff_device}...")
 
+            def epoch_end(trainer):
+                if progress_cb:
+                    progress_cb(trainer.epoch + 1, epochs,
+                                f"Epoch {trainer.epoch + 1}/{epochs} | {trainer.metrics}")
+                token.check_point()
+
+            model.add_callback("on_fit_epoch_end", epoch_end)
+            model.add_callback("on_train_batch_end", lambda _trainer: token.check_point())
             results = model.train(
                 data=str(data_yaml),
                 epochs=epochs,
@@ -216,20 +240,29 @@ class TrainingEngine:
                 batch=batch,
                 device=eff_device,
                 project=str(out_proj_dir),
-                name=run.name,
-                exist_ok=True,
-                workers=0,  # Windows safe without multiprocessing spawn overhead
+                name=run.id,
+                exist_ok=False,
+                workers=workers,
+                lr0=learning_rate,
+                optimizer=optimizer,
+                patience=patience,
+                save_period=save_period,
+                copy_paste=copy_paste,
                 verbose=False,
             )
 
             metrics = _extract_ultralytics_metrics(results)
-            save_dir = Path(getattr(results, "save_dir", out_proj_dir / run.name))
+            save_dir = Path(getattr(results, "save_dir", out_proj_dir / run.id))
             best_pt = save_dir / "weights" / "best.pt"
             last_pt = save_dir / "weights" / "last.pt"
-            artifact = best_pt if best_pt.exists() else (last_pt if last_pt.exists() else save_dir)
+            artifact = best_pt if best_pt.exists() else last_pt
+            if not artifact.is_file():
+                raise ValidationError("Training did not produce a checkpoint.")
 
             run.status = "completed"
             run.metrics = metrics
+            run.params.update(save_dir=str(save_dir), best_checkpoint=str(best_pt),
+                              last_checkpoint=str(last_pt), results_csv=str(save_dir / "results.csv"))
             run.artifact_path = str(artifact)
             run.finished_at = utc_now_iso()
             self.run_repo.update(run)
@@ -239,7 +272,7 @@ class TrainingEngine:
                 progress_cb(epochs, epochs, f"Training '{run.name}' completed")
             return run
         except Exception as exc:
-            run.status = "failed"
+            run.status = "cancelled" if isinstance(exc, JobCancelledError) else "failed"
             run.notes = str(exc)
             run.finished_at = utc_now_iso()
             self.run_repo.update(run)
@@ -253,21 +286,27 @@ class TrainingEngine:
         task_type: str = TaskType.DETECTION.value,
         imgsz: int = 640,
         device: str = "auto",
+        data_yaml: Path | None = None,
+        token: CancellationToken | None = None,
     ) -> TrainingRun:
         """Run Ultralytics model validation on trusted dataset and record comparison metrics."""
         if not Path(weights_path).exists():
             raise ValidationError(f"Model weights not found: {weights_path}")
 
         ds = self.dataset_repo.get(dataset_id)
-        if ds is None:
+        if ds is None or ds.project_id != project_id:
             raise ValidationError(f"Dataset '{dataset_id}' not found.")
 
-        data_yaml, prep_info = self.prepare_training_dataset(
-            project_id=project_id,
-            dataset_id=dataset_id,
-            task_type=task_type,
-        )
-        if prep_info["exported_annotations"] == 0:
+        token = token or CancellationToken()
+        token.check_point()
+        prep_info = {}
+        if data_yaml is None:
+            data_yaml, prep_info = self.prepare_training_dataset(
+                project_id=project_id,
+                dataset_id=dataset_id,
+                task_type=task_type,
+            )
+        if prep_info.get("exported_annotations") == 0:
             raise ValidationError("No approved/corrected annotations available for validation.")
 
         run = TrainingRun(
@@ -296,14 +335,29 @@ class TrainingEngine:
                     f"Weights '{Path(weights_path).name}' have task '{actual_yolo_task}', "
                     f"which does not match selected task '{task_type}'."
                 )
+            model.add_callback("on_val_batch_end", lambda _validator: token.check_point())
+            output = self.app_config.projects_dir / project_id / "evaluations" / run.id
             val_res = model.val(
                 data=str(data_yaml),
                 imgsz=imgsz,
                 device=eff_device,
                 workers=0,
                 verbose=False,
+                plots=True,
+                project=str(output.parent),
+                name=output.name,
+                exist_ok=False,
             )
             run.metrics = _extract_ultralytics_metrics(val_res)
+            run.params["save_dir"] = str(getattr(val_res, "save_dir", output))
+            run.params["speed_ms"] = getattr(val_res, "speed", {})
+            for attribute in ("box", "seg"):
+                metric = getattr(val_res, attribute, None)
+                if metric is not None and hasattr(metric, "class_result"):
+                    run.params[f"{attribute}_per_class"] = {
+                        str(int(class_id)): [float(value) for value in metric.class_result(index)]
+                        for index, class_id in enumerate(metric.ap_class_index)
+                    }
             run.status = "validated"
             run.artifact_path = str(Path(weights_path).resolve())
             run.finished_at = utc_now_iso()
@@ -312,7 +366,7 @@ class TrainingEngine:
             gc.collect()
             return run
         except Exception as exc:
-            run.status = "failed"
+            run.status = "cancelled" if isinstance(exc, JobCancelledError) else "failed"
             run.notes = str(exc)
             run.finished_at = utc_now_iso()
             self.run_repo.update(run)

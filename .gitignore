@@ -14,6 +14,9 @@ gemini-api-key.txt
 *.pth
 *.onnx
 data/
+Auto-Annotations-Data/
 annotated/
 unannotated/
 *.log
+/ollama/
+/ollama-models/

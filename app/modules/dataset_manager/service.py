@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from pathlib import Path
 from typing import Any, Callable
 import yaml
@@ -15,6 +16,7 @@ from app.core.annotation_types import (
     ProviderType,
     ReviewStatus,
     TaskType,
+    new_uuid,
 )
 from app.core.config import AppConfig
 from app.core.exceptions import DatasetError
@@ -124,6 +126,7 @@ class DatasetManager:
             raise DatasetError("No source files or directories provided.")
 
         discovered: list[tuple[Path, Path]] = []
+        unsupported: list[str] = []
         base_label = source_paths[0].stem or source_paths[0].name
         for src in source_paths:
             src_path = Path(src)
@@ -136,6 +139,8 @@ class DatasetManager:
                 for child in sorted(src_path.rglob("*")):
                     if is_supported_image(child):
                         discovered.append((child, child.relative_to(src_path)))
+                    elif child.is_file():
+                        unsupported.append(child.relative_to(src_path).as_posix())
 
         if not discovered:
             raise DatasetError("No supported image files (.jpg, .jpeg, .png, .bmp) found.")
@@ -202,6 +207,7 @@ class DatasetManager:
 
         self.image_repo.bulk_insert(image_records)
         ds.image_count = len(image_records)
+        ds.metadata["unsupported_files"] = unsupported
         ds.metadata = {
             "valid_images": valid_count,
             "corrupt_images": corrupt_count,
@@ -226,6 +232,8 @@ class DatasetManager:
         progress_cb: Callable[[int, int, str], None] | None = None,
         token: CancellationToken | None = None,
         role: str = DatasetRole.TARGET.value,
+        class_mapping: dict[int, str] | None = None,
+        read_labels: bool = True,
     ) -> ImportSummary:
         """Safely extract a ZIP archive into managed storage and import images or YOLO structure."""
         zip_file = Path(zip_path)
@@ -233,14 +241,14 @@ class DatasetManager:
             raise DatasetError(f"ZIP file not found: {zip_file}")
 
         version = self.dataset_repo.next_version(project_id)
-        staging = self.app_config.tmp_dir / f"zip_extract_{project_id}_{version}"
+        staging = self.app_config.tmp_dir / f"zip_extract_{project_id}_{new_uuid()}"
         extracted_root = safe_extract_zip(zip_file, staging)
 
         # Unwrap single top-level directory if present
         children = list(extracted_root.iterdir())
         effective_root = children[0] if len(children) == 1 and children[0].is_dir() else extracted_root
 
-        if _looks_like_yolo_dataset(effective_root):
+        if read_labels and _looks_like_yolo_dataset(effective_root):
             summary = self.import_yolo_dataset(
                 project_id=project_id,
                 yolo_root=effective_root,
@@ -249,6 +257,7 @@ class DatasetManager:
                 progress_cb=progress_cb,
                 token=token,
                 role=role,
+                class_mapping=class_mapping,
             )
             summary.dataset.source_path = str(zip_file.resolve())
             summary.dataset.source_type = "zip_yolo"
@@ -281,6 +290,7 @@ class DatasetManager:
         progress_cb: Callable[[int, int, str], None] | None = None,
         token: CancellationToken | None = None,
         role: str = DatasetRole.TARGET.value,
+        class_mapping: dict[int, str] | None = None,
     ) -> ImportSummary:
         """Import an existing YOLO Detection or Segmentation dataset preserving original files."""
         root = Path(yolo_root)
@@ -288,10 +298,22 @@ class DatasetManager:
             raise DatasetError(f"YOLO dataset directory does not exist: {root}")
 
         yaml_classes = _parse_yolo_classes(root)
-        if yaml_classes:
-            self.class_manager.ensure_classes(project_id, yaml_classes)
-
-        class_defs = {c.class_index: c for c in self.class_manager.list_classes(project_id)}
+        if yaml_classes and (
+            any(not name.strip() for name in yaml_classes)
+            or len({name.strip().casefold() for name in yaml_classes}) != len(yaml_classes)
+        ):
+            raise DatasetError("Dataset class names must be non-empty and unique.")
+        source_names = {index: name.strip() for index, name in enumerate(yaml_classes)}
+        if class_mapping:
+            if any(index < 0 or not name.strip() for index, name in class_mapping.items()):
+                raise DatasetError("Class mappings require non-negative IDs and non-empty names.")
+            source_names.update({index: name.strip() for index, name in class_mapping.items()})
+        if source_names:
+            self.class_manager.ensure_classes(project_id, list(source_names.values()))
+            by_name = {c.name.casefold(): c for c in self.class_manager.list_classes(project_id)}
+            class_defs = {index: by_name[name.casefold()] for index, name in source_names.items()}
+        else:
+            class_defs = {c.class_index: c for c in self.class_manager.list_classes(project_id)}
 
         image_entries = _discover_yolo_images_and_labels(root)
         if not image_entries:
@@ -389,6 +411,7 @@ class DatasetManager:
                         class_defs=class_defs,
                         class_manager=self.class_manager,
                         review_status=eff_review_status,
+                        strict_classes=bool(source_names),
                     )
                     if line_errors:
                         for err in line_errors:
@@ -422,6 +445,7 @@ class DatasetManager:
             "corrupt_images": corrupt_count,
             "imported_annotations": len(annotation_records),
             "label_issues": label_issues,
+            "class_mapping": source_names,
         }
         self.dataset_repo.update(ds)
         self._update_project_dataset_root_if_empty(project_id, ds.source_path)
@@ -639,6 +663,7 @@ def _parse_yolo_label_lines(
     class_defs: dict[int, Any],
     class_manager: ClassManager,
     review_status: str,
+    strict_classes: bool = False,
 ) -> tuple[list[AnnotationRecord], list[str]]:
     records: list[AnnotationRecord] = []
     errors: list[str] = []
@@ -663,12 +688,15 @@ def _parse_yolo_label_lines(
             errors.append(f"Line {line_no}: negative class id {cls_idx}")
             continue
 
-        if any(v < 0.0 or v > 1.0 for v in coords):
+        if any(not math.isfinite(v) or v < 0.0 or v > 1.0 for v in coords):
             errors.append(f"Line {line_no}: normalized coordinate outside [0, 1]")
             continue
 
         cls_def = class_defs.get(cls_idx)
         if cls_def is None:
+            if strict_classes:
+                errors.append(f"Line {line_no}: undeclared class id {cls_idx}")
+                continue
             cls_def = class_manager.add_class(project_id, f"class_{cls_idx}", class_index=cls_idx)
             class_defs[cls_idx] = cls_def
 

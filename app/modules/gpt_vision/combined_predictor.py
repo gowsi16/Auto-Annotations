@@ -30,6 +30,7 @@ from app.database.repositories import (
     ImageRepository,
 )
 from app.modules.class_manager.service import ClassManager
+from app.modules.gemini_vision.gemini_settings import DEFAULT_GEMINI_MODEL_ID
 from app.modules.gpt_vision.gpt_api_client import TokenUsageSummary
 from app.modules.gpt_vision.gpt_cost_tracker import GptCostTracker
 from app.modules.gpt_vision.gpt_reference_analyzer import (
@@ -40,7 +41,11 @@ from app.modules.gpt_vision.gpt_reference_predictor import (
     GptReferencePredictor,
     clamp_and_validate_bbox,
 )
-from app.modules.gpt_vision.gpt_settings import DEFAULT_GPT_MODEL_ID, GptSettingsManager
+from app.modules.gpt_vision.gpt_settings import GptSettingsManager
+from app.modules.gpt_vision.vision_provider_dispatch import (
+    normalize_vision_provider,
+    resolve_non_openai_target_model,
+)
 from app.modules.inference_engine.service import InferenceEngine
 from app.modules.model_adapters.base import AdapterType, RawPrediction
 from app.modules.model_registry.service import ModelRegistry
@@ -115,6 +120,7 @@ class CombinedPredictionEngine:
         analyzer: GptReferenceAnalyzer | None = None,
         predictor: GptReferencePredictor | None = None,
         gemini_settings_manager: Any | None = None,
+        ollama_settings_manager: Any | None = None,
     ) -> None:
         self.db = db
         self.app_config = app_config
@@ -124,6 +130,7 @@ class CombinedPredictionEngine:
         self.reference_engine = reference_engine
         self.settings_manager = settings_manager
         self.gemini_settings_manager = gemini_settings_manager
+        self.ollama_settings_manager = ollama_settings_manager
         self.cost_tracker = cost_tracker or GptCostTracker(db)
         self.analyzer = analyzer or GptReferenceAnalyzer(
             db,
@@ -131,11 +138,13 @@ class CombinedPredictionEngine:
             settings_manager,
             self.cost_tracker,
             gemini_settings_manager=gemini_settings_manager,
+            ollama_settings_manager=ollama_settings_manager,
         )
         self.predictor = predictor or GptReferencePredictor(
             settings_manager,
             self.cost_tracker,
             gemini_settings_manager=gemini_settings_manager,
+            ollama_settings_manager=ollama_settings_manager,
         )
 
         self.img_repo = ImageRepository(db)
@@ -181,7 +190,11 @@ class CombinedPredictionEngine:
         batch_size: int = 8,
         progress_cb: Callable[[int, int, str], None] | None = None,
         token: CancellationToken | None = None,
-        vision_provider: str = "openai",
+        vision_provider: str = "ollama",
+        postprocess_config: PostProcessConfig | None = None,
+        task_type: str = TaskType.SEGMENTATION.value,
+        selected_classes: list[str] | None = None,
+        qwen_skip_confidence: float = 0.85,
     ) -> CombinedBatchSummary:
         """Run Reference-Based AI Prediction cleanly on target images in background batches."""
         try:
@@ -189,8 +202,11 @@ class CombinedPredictionEngine:
         except ValueError as exc:
             raise ValidationError(f"Unsupported prediction mode '{mode}'.") from exc
 
+        if eff_mode not in {CombinedPredictionMode.GPT_YOLO_SAM, CombinedPredictionMode.YOLO_SAM}:
+            raise ValidationError("Choose Qwen + YOLO + SAM or YOLO + SAM.")
+
         ds = self.ds_repo.get(dataset_id)
-        if ds is None:
+        if ds is None or ds.project_id != project_id:
             raise ValidationError(f"Dataset '{dataset_id}' not found.")
 
         project_classes = [c.name for c in self.cls_repo.list_by_project(project_id, active_only=True)]
@@ -198,7 +214,11 @@ class CombinedPredictionEngine:
             raise ValidationError("Project has no active classes. Add classes or upload annotated references first.")
 
         # Collect non-corrupt target images (skipping Verified Ground Truth / manual reference images)
-        all_ds_imgs = [im for im in self.img_repo.list_by_dataset(dataset_id) if not im.is_corrupt]
+        readable = self.img_repo.list_by_dataset(dataset_id)
+        all_ds_imgs = [
+            im for im in readable
+            if not im.is_corrupt and im.annotation_status not in {"approved", "rejected"}
+        ]
         if target_image_ids:
             wanted = set(target_image_ids)
             targets = [im for im in all_ds_imgs if im.id in wanted and not im.is_verified_ground_truth]
@@ -208,27 +228,31 @@ class CombinedPredictionEngine:
                 targets = [im for im in all_ds_imgs if not im.is_verified_ground_truth]
 
         if not targets:
+            if any(not im.is_corrupt and not im.is_reference and im.annotation_status in {"approved", "rejected"}
+                   and (target_image_ids is None or im.id in target_image_ids) for im in readable):
+                return CombinedBatchSummary(mode=eff_mode.value, project_id=project_id, dataset_id=dataset_id)
             raise ValidationError(
                 "No eligible non-reference target images found in this dataset. "
                 "Import unlabeled target images into the dataset or select target images explicitly."
             )
 
         # Validate required engines per mode BEFORE making any API/inference calls
-        needs_yolo = eff_mode in {CombinedPredictionMode.GPT_YOLO_SAM, CombinedPredictionMode.YOLO_SAM}
-        needs_gpt = eff_mode in {CombinedPredictionMode.GPT_YOLO_SAM, CombinedPredictionMode.GPT_SAM}
-
-        if needs_yolo and not yolo_model_id:
-            raise ValidationError(f"Mode '{eff_mode.value}' requires selecting a YOLO model.")
+        needs_gpt = eff_mode == CombinedPredictionMode.GPT_YOLO_SAM
+        if not yolo_model_id:
+            raise ValidationError("Select a YOLO model.")
         if not sam_model_id:
-            raise ValidationError(f"Mode '{eff_mode.value}' requires selecting a SAM model for segmentation masks.")
+            raise ValidationError("Select a SAM model for segmentation masks.")
 
-        is_gemini_prov = (vision_provider or "openai").strip().lower() == "gemini"
-        if gpt_model_id:
-            eff_gpt_model = gpt_model_id.strip()
-        elif is_gemini_prov and self.gemini_settings_manager is not None:
-            eff_gpt_model = (self.gemini_settings_manager.load().model_id or "gemini-3.8-flash").strip()
-        else:
-            eff_gpt_model = (self.settings_manager.load().model_id or DEFAULT_GPT_MODEL_ID).strip()
+        if task_type not in {TaskType.DETECTION.value, TaskType.SEGMENTATION.value}:
+            raise ValidationError("Choose detection or segmentation.")
+        allowed_classes = {name.casefold() for name in selected_classes or ()}
+
+        eff_vision_prov = normalize_vision_provider(vision_provider)
+        _, eff_gpt_model = resolve_non_openai_target_model(
+            vision_provider=eff_vision_prov,
+            model_id=gpt_model_id or None,
+            ollama_settings_manager=self.ollama_settings_manager,
+        )
 
         summary = CombinedBatchSummary(
             mode=eff_mode.value,
@@ -281,59 +305,58 @@ class CombinedPredictionEngine:
 
         try:
             # ── Stage 1: Batched YOLO Inference (Model loaded ONCE for entire batch) ──────────
-            if needs_yolo and yolo_model_id:
-                yolo_adapter = self.inference_engine.load_model(yolo_model_id)
-                eff_batch = max(1, int(batch_size))
-                processed_y = 0
-                for start in range(0, len(targets), eff_batch):
-                    if token is not None:
-                        token.check_point()
-                    chunk_recs = targets[start : start + eff_batch]
-                    valid_chunk: list[tuple[ImageRecord, np.ndarray]] = []
-                    for im in chunk_recs:
-                        bgr = load_image_bgr(Path(im.file_path))
-                        if bgr is None:
-                            errors_by_img[im.id] = f"Could not read image: {im.file_path}"
+            yolo_adapter = self.inference_engine.load_model(yolo_model_id)
+            eff_batch = max(1, int(batch_size))
+            processed_y = 0
+            for start in range(0, len(targets), eff_batch):
+                if token is not None:
+                    token.check_point()
+                chunk_recs = targets[start : start + eff_batch]
+                valid_chunk: list[tuple[ImageRecord, np.ndarray]] = []
+                for im in chunk_recs:
+                    bgr = load_image_bgr(Path(im.file_path))
+                    if bgr is None:
+                        errors_by_img[im.id] = f"Could not read image: {im.file_path}"
+                    else:
+                        valid_chunk.append((im, bgr))
+
+                if valid_chunk:
+                    # Pass 1 lower threshold slightly if GPT will disambiguate ambiguous candidates
+                    yolo_conf = (
+                        max(0.10, float(confidence_threshold) * 0.6)
+                        if eff_mode == CombinedPredictionMode.GPT_YOLO_SAM
+                        else float(confidence_threshold)
+                    )
+                    raw_batch = yolo_adapter.predict_batch(
+                        [img for _, img in valid_chunk],
+                        conf=yolo_conf,
+                        iou=float(iou_threshold),
+                    )
+                    for (im, _), raw_preds in zip(valid_chunk, raw_batch):
+                        yolo_counts_by_img[im.id] = len(raw_preds)
+                        if eff_mode == CombinedPredictionMode.YOLO_SAM:
+                            filtered: list[RawPrediction] = []
+                            for rp in raw_preds:
+                                matched_cls = _match_yolo_class_to_reference(rp.class_name, project_classes)
+                                if matched_cls is not None:
+                                    rp.class_name = matched_cls
+                                    filtered.append(rp)
+                                elif not match_yolo_to_reference_classes:
+                                    filtered.append(rp)
+                            for rp in filtered:
+                                rp.review_status = ReviewStatus.PENDING_REVIEW
+                                rp.provider_type = ProviderType.YOLO_SAM.value
+                            proposals_by_img[im.id] = filtered
                         else:
-                            valid_chunk.append((im, bgr))
+                            proposals_by_img[im.id] = raw_preds
 
-                    if valid_chunk:
-                        # Pass 1 lower threshold slightly if GPT will disambiguate ambiguous candidates
-                        yolo_conf = (
-                            max(0.10, float(confidence_threshold) * 0.6)
-                            if eff_mode == CombinedPredictionMode.GPT_YOLO_SAM
-                            else float(confidence_threshold)
-                        )
-                        raw_batch = yolo_adapter.predict_batch(
-                            [img for _, img in valid_chunk],
-                            conf=yolo_conf,
-                            iou=float(iou_threshold),
-                        )
-                        for (im, _), raw_preds in zip(valid_chunk, raw_batch):
-                            yolo_counts_by_img[im.id] = len(raw_preds)
-                            if eff_mode == CombinedPredictionMode.YOLO_SAM:
-                                filtered: list[RawPrediction] = []
-                                for rp in raw_preds:
-                                    matched_cls = _match_yolo_class_to_reference(rp.class_name, project_classes)
-                                    if matched_cls is not None:
-                                        rp.class_name = matched_cls
-                                        filtered.append(rp)
-                                    elif not match_yolo_to_reference_classes:
-                                        filtered.append(rp)
-                                for rp in filtered:
-                                    rp.review_status = ReviewStatus.PENDING_REVIEW
-                                    rp.provider_type = ProviderType.YOLO_SAM.value
-                                proposals_by_img[im.id] = filtered
-                            else:
-                                proposals_by_img[im.id] = raw_preds
+                processed_y += len(chunk_recs)
+                if progress_cb:
+                    progress_cb(processed_y, len(targets), f"YOLO detection: {processed_y}/{len(targets)}")
 
-                    processed_y += len(chunk_recs)
-                    if progress_cb:
-                        progress_cb(processed_y, len(targets), f"YOLO detection: {processed_y}/{len(targets)}")
-
-                # Free YOLO RAM before GPT/SAM pass if configured for low memory
-                if self.app_config.unload_model_after_job:
-                    self.inference_engine.unload_all()
+            # Free YOLO RAM before GPT/SAM pass if configured for low memory
+            if self.app_config.unload_model_after_job:
+                self.inference_engine.unload_all()
 
             # ── Stage 2: Single Image-Level GPT Analysis / Candidate Resolution ──────────────
             if needs_gpt:
@@ -342,34 +365,31 @@ class CombinedPredictionEngine:
                         token.check_point()
                     if im.id in errors_by_img:
                         continue
+                    candidates = proposals_by_img.get(im.id, [])
+                    if candidates and all(
+                        item.confidence >= qwen_skip_confidence
+                        and _match_yolo_class_to_reference(item.class_name, project_classes)
+                        for item in candidates
+                    ):
+                        for item in candidates:
+                            item.metadata["qwen_skipped"] = "high-confidence known classes"
+                        continue
                     bgr = load_image_bgr(Path(im.file_path))
                     if bgr is None:
                         errors_by_img[im.id] = f"Could not read image: {im.file_path}"
                         continue
                     try:
-                        if eff_mode == CombinedPredictionMode.GPT_YOLO_SAM:
-                            out = self.predictor.resolve_yolo_candidates(
-                                image_bgr=bgr,
-                                yolo_candidates=proposals_by_img.get(im.id, []),
-                                class_names=project_classes,
-                                reference_knowledge=ref_knowledge,
-                                model_id=eff_gpt_model,
-                                min_confidence=float(confidence_threshold),
-                                image_id=im.id,
-                                token=token,
-                                vision_provider=vision_provider,
-                            )
-                        else:
-                            out = self.predictor.predict_target_image(
-                                image_bgr=bgr,
-                                class_names=project_classes,
-                                reference_knowledge=ref_knowledge,
-                                model_id=eff_gpt_model,
-                                min_confidence=float(confidence_threshold),
-                                image_id=im.id,
-                                token=token,
-                                vision_provider=vision_provider,
-                            )
+                        out = self.predictor.resolve_yolo_candidates(
+                            image_bgr=bgr,
+                            yolo_candidates=candidates,
+                            class_names=project_classes,
+                            reference_knowledge=ref_knowledge,
+                            model_id=eff_gpt_model,
+                            min_confidence=float(confidence_threshold),
+                            image_id=im.id,
+                            token=token,
+                            vision_provider=vision_provider,
+                        )
                         proposals_by_img[im.id] = out.predictions
                         gpt_notes_by_img[im.id] = out.image_notes
                         gpt_tokens_by_img[im.id] = out.usage.total_tokens
@@ -382,12 +402,12 @@ class CombinedPredictionEngine:
                         summary.warnings.append(f"{im.file_name}: {exc}")
 
                     if progress_cb:
-                        progress_cb(idx, len(targets), f"GPT reference analysis: {idx}/{len(targets)}")
+                        progress_cb(idx, len(targets), f"{eff_vision_prov.upper()} reference analysis: {idx}/{len(targets)}")
 
             # ── Stage 3: Deduplication + Single-Loaded SAM Mask Segmentation & Persistence ───────
             sam_adapter = self.refinement_engine._get_adapter(sam_model_id)
             cls_lookup = {c.name.lower(): c for c in self.cls_repo.list_by_project(project_id)}
-            pp_cfg = PostProcessConfig(
+            pp_cfg = postprocess_config or PostProcessConfig(
                 default_confidence=float(confidence_threshold),
                 nms_enabled=True,
                 nms_iou_threshold=float(iou_threshold),
@@ -395,11 +415,9 @@ class CombinedPredictionEngine:
                 duplicate_iou_threshold=max(0.80, float(iou_threshold)),
             )
 
-            eff_provider = {
-                CombinedPredictionMode.GPT_YOLO_SAM: ProviderType.GPT_YOLO_SAM.value,
-                CombinedPredictionMode.YOLO_SAM: ProviderType.YOLO_SAM.value,
-                CombinedPredictionMode.GPT_SAM: ProviderType.GPT_SAM2.value,
-            }[eff_mode]
+            eff_provider = (
+                ProviderType.OLLAMA_YOLO_SAM.value if needs_gpt else ProviderType.YOLO_SAM.value
+            )
 
             for idx, im in enumerate(targets, start=1):
                 if token is not None:
@@ -425,6 +443,8 @@ class CombinedPredictionEngine:
                 norm_list: list[NormalizedAnnotation] = []
                 ts = utc_now_iso()
                 for rp in raw_cands:
+                    if allowed_classes and rp.class_name.casefold() not in allowed_classes:
+                        continue
                     clamped = clamp_and_validate_bbox(rp.bbox, im.width, im.height)
                     if clamped is None:
                         continue
@@ -437,10 +457,10 @@ class CombinedPredictionEngine:
                             confidence=round(float(rp.confidence), 5),
                             bbox=clamped,
                             polygon=rp.polygon,
-                            model_source=str(rp.metadata.get("model_source") or eff_mode.value),
+                            model_source=str(rp.metadata.get("model_source") or yolo_model_id),
                             predicted_at=ts,
                             review_status=ReviewStatus.PENDING_REVIEW,
-                            task_type=TaskType.SEGMENTATION,
+                            task_type=TaskType(task_type),
                             source=AnnotationSource.AI,
                             provider_type=eff_provider,
                             metadata={**dict(rp.metadata or {}), "mode": eff_mode.value},
@@ -450,17 +470,8 @@ class CombinedPredictionEngine:
                 pp_res = self.post_processor.process(norm_list, im.width, im.height, pp_cfg)
                 accepted = pp_res.accepted
 
-                # Remove old unreviewed pending predictions if re-running cleanly; preserve GT/human/approved
-                if replace_unreviewed:
-                    for existing in self.ann_repo.list_by_image(im.id, include_deleted=False):
-                        if (
-                            existing.source == AnnotationSource.AI.value
-                            and existing.review_status in {ReviewStatus.PENDING_REVIEW.value, ReviewStatus.AI_GENERATED.value}
-                        ):
-                            self.ann_repo.soft_delete(existing.id)
-
                 if not accepted:
-                    self.img_repo.update_status(im.id, ImageStatus.EMPTY.value)
+                    self.ann_repo.replace_ai_predictions(im.id, [], replace_unreviewed=replace_unreviewed)
                     summary.processed_images += 1
                     summary.image_results.append(
                         ImagePredictionResult(
@@ -481,6 +492,10 @@ class CombinedPredictionEngine:
                 if bgr is None:
                     summary.failed_images += 1
                     summary.processed_images += 1
+                    summary.image_results.append(ImagePredictionResult(
+                        image_id=im.id, file_name=im.file_name, file_path=im.file_path,
+                        mode=eff_mode.value, error="Image became unreadable during refinement.",
+                    ))
                     continue
 
                 # Run SAM once on all candidate boxes for this image
@@ -489,16 +504,22 @@ class CombinedPredictionEngine:
                 if boxes:
                     try:
                         sam_preds = sam_adapter.predict(bgr, bboxes=boxes, simplify_epsilon=1.5)
+                        if len(sam_preds) != len(boxes):
+                            sam_preds = []
+                            for box in boxes:
+                                one = sam_adapter.predict(bgr, bboxes=[box], simplify_epsilon=1.5)
+                                sam_preds.append(one[0] if one else RawPrediction(
+                                    class_id=0, class_name="object", confidence=0.0, bbox=box))
+                    except JobCancelledError:
+                        raise
                     except Exception as exc:
-                        logger.warning("SAM batch prompt failed on %s (%s); falling back per-box", im.file_name, exc)
-                        sam_preds = []
-
-                    # Fallback per-box if multi-box response count differed
-                    if len(sam_preds) != len(boxes):
-                        sam_preds = []
-                        for b in boxes:
-                            one = sam_adapter.predict(bgr, bboxes=[b], simplify_epsilon=1.5)
-                            sam_preds.append(one[0] if one else RawPrediction(class_id=0, class_name="object", confidence=1.0, bbox=b))
+                        summary.failed_images += 1
+                        summary.processed_images += 1
+                        summary.image_results.append(ImagePredictionResult(
+                            image_id=im.id, file_name=im.file_name, file_path=im.file_path,
+                            mode=eff_mode.value, error=f"SAM refinement failed: {exc}",
+                        ))
+                        continue
 
                 new_records: list[AnnotationRecord] = []
                 for ann_idx, norm in enumerate(accepted):
@@ -514,15 +535,18 @@ class CombinedPredictionEngine:
                             if clipped_p:
                                 final_poly = clipped_p
                                 summary.sam_masks_generated += 1
-                                if sp.mask is not None:
-                                    tmp_rec_id = f"{im.id[:8]}_{ann_idx}"
+                                if sp.mask is not None and task_type == TaskType.SEGMENTATION:
+                                    tmp_rec_id = norm.id
                                     mask_path = self.refinement_engine.save_mask_png(
                                         sp.mask,
                                         project_id,
                                         im.id,
                                         tmp_rec_id,
                                     )
-                    eff_task = TaskType.SEGMENTATION.value if final_poly else TaskType.DETECTION.value
+                    if task_type == TaskType.DETECTION:
+                        final_box = bbox_from_polygon(final_poly) if final_poly else final_box
+                        final_poly = None
+                    eff_task = task_type
                     final_box = clip_bbox(final_box, im.width, im.height) if final_box else (bbox_from_polygon(final_poly) if final_poly else None)
                     rec = AnnotationRecord(
                         image_id=im.id,
@@ -541,14 +565,20 @@ class CombinedPredictionEngine:
                         review_status=ReviewStatus.PENDING_REVIEW.value,
                         metadata={
                             **dict(norm.metadata or {}),
-                            "sam_refined": bool(final_poly),
+                            "sam_refined": ann_idx < len(sam_preds) and bool(sam_preds[ann_idx].polygon),
+                            "sam_score": float(sam_preds[ann_idx].confidence) if ann_idx < len(sam_preds) else 0.0,
+                            "yolo_model_id": yolo_model_id,
+                            "sam_model_id": sam_model_id,
+                            "vision_model": eff_gpt_model if needs_gpt else None,
                         },
                         predicted_at=ts,
                     )
                     new_records.append(rec)
 
-                self.ann_repo.bulk_insert(new_records)
-                self.img_repo.update_status(im.id, ImageStatus.AI_PENDING.value)
+                if not self.ann_repo.replace_ai_predictions(
+                    im.id, new_records, replace_unreviewed=replace_unreviewed
+                ):
+                    new_records = []
                 summary.annotations_created += len(new_records)
                 summary.processed_images += 1
                 summary.image_results.append(
@@ -571,3 +601,4 @@ class CombinedPredictionEngine:
             if self.app_config.unload_model_after_job:
                 self.inference_engine.unload_all()
                 self.refinement_engine.unload()
+
