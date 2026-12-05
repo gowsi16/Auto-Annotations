@@ -1,0 +1,23 @@
+{
+  "app_name": "AUTO-ANNOTATIONS V2",
+  "version": "2.0.0",
+  "default_device": "auto",
+  "default_imgsz": 640,
+  "sam_imgsz": 1024,
+  "default_confidence": 0.25,
+  "default_iou": 0.45,
+  "high_confidence_threshold": 0.85,
+  "medium_confidence_threshold": 0.45,
+  "auto_approve_high_confidence": false,
+  "no_detection_policy": "queue_for_inspection",
+  "sam_min_box_iou": 0.30,
+  "sam_min_mask_iou": 0.35,
+  "sam_min_area_px": 16.0,
+  "polygon_simplify_epsilon": 1.5,
+  "duplicate_iou_threshold": 0.85,
+  "max_ram_mb": 4096,
+  "unload_after_job": true,
+  "batch_size": 4,
+  "thumbnail_max_px": 320,
+  "pixmap_cache_mb": 128
+}

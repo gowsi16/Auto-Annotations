@@ -1,0 +1,15 @@
+data/
+projects/*
+!projects/.gitkeep
+exports/*
+!exports/.gitkeep
+reports/*
+!reports/.gitkeep
+models/*.pt
+*.sqlite3*
+*.log
+*.pt
+*.pth
+*.onnx
+__pycache__/
+.pytest_cache/
