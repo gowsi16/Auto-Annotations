@@ -1,4 +1,4 @@
-# AUTO-ANNOTATIONS v2.0 — Universal AI-Powered Annotation Platform
+# AUTO-ANNOTATIONS — Universal AI-Powered Annotation Platform
 
 A modular desktop application built with Python 3.12, PySide6, SQLite, OpenCV, PyTorch, Ultralytics YOLO, SAM2/MobileSAM, local Qwen vision-language models (default `qwen2.5vl:3b`) through Ollama for unified two-dataset AI auto-annotation, human review, multi-format export, and YOLO training preparation.
 
