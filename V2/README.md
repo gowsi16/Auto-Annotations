@@ -6,6 +6,21 @@ An independent, fully local computer-vision auto-annotation desktop application 
 
 ---
 
+## V1 vs V2 Summary
+
+| Area | V1 (`main.py` / `app/`) | V2 (`V2/main.py` / `V2/`) |
+| --- | --- | --- |
+| **AI Engines** | YOLO + SAM + ONNX + Custom PyTorch + local Ollama Qwen2.5-VL | **YOLO + SAM2 / MobileSAM** `.pt` checkpoints only |
+| **Auto-Annotation** | `CombinedPredictionEngine` (`Qwen + YOLO + SAM` or `YOLO + SAM`) | 3-layer `AnnotationIntelligenceEngine` (raw YOLO -> quality-gated SAM + fallback -> confidence tiering) |
+| **Ingestion** | Images (`.jpg`, `.jpeg`, `.png`, `.bmp`), ZIPs, YOLO, `.mp4` videos | Images (`.jpg`, `.jpeg`, `.png`, `.bmp`, `.webp`, `.tif`, `.tiff`), ZIPs, YOLO datasets |
+| **Active Learning** | 6 single-strategy modes in `LearningPipeline` | 9 modes including `weighted_composite` (7 configurable `SamplingWeights`) |
+| **UI & Review** | 7 primary tabs + 9 `Advanced Settings` sub-pages | Linear 11-page pipeline + `ReviewStudioPage` with **SAM Point Assist** |
+| **Export Formats** | YOLO Detection/Seg, COCO JSON, Pascal VOC XML | Strict YOLO Detection/Seg (`exports/final_dataset/`) + `DatasetValidator` |
+
+See the full side-by-side comparison in [README.md](../README.md#v1-vs-v2-comparison).
+
+---
+
 ## Key Capabilities
 
 - **Local-Only YOLO + SAM Stack**
