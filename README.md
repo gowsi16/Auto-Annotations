@@ -2,6 +2,8 @@
 
 A modular desktop application built with Python 3.12, PySide6, SQLite, OpenCV, PyTorch, Ultralytics YOLO, SAM2/MobileSAM, local Qwen vision-language models (default `qwen2.5vl:3b`) through Ollama for unified two-dataset AI auto-annotation, human review, multi-format export, and YOLO training preparation.
 
+> **Looking for Auto-Annotations V2?** See [V2/README.md](V2/README.md) for the independent local **YOLO + SAM + Active Learning** platform (zero LLM/cloud dependencies).
+
 
 ## Local Qwen on Windows
 
@@ -66,6 +68,7 @@ This builds `dist\Auto-Annotations\Auto-Annotations.exe` and `dist\Auto-Annotati
 
 ## Documentation
 
+- [V2 Platform Guide (YOLO + SAM + Active Learning)](V2/README.md)
 - [Architecture Guide](docs/ARCHITECTURE.md)
 - [User Guide](docs/USER_GUIDE.md)
 - [Development Progress](DEVELOPMENT_PROGRESS.md)
